@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
-"""The core's tasks: LapLink sessions (laplink.remote / laplink.tasks: LLRA, the LapLink for Windows peer,
-tcport client and server, the LapLink 6 remote screen) and retroterm terminal sessions.
+"""The core's tasks: LapLink-compatible sessions (linkback.remote / linkback.tasks: LLRA, the LapLink for
+Windows peer, tcport client and server, the LapLink 6 remote screen) and retroterm terminal sessions.
 
-Every laplink call is in LapLinkTask, so a change there lands in this one class. A task runs in its own
-threads (laplink's Worker, retroterm's reader); the core's ticker calls tick() a few dozen times a second
+Every linkback.remote call is in LapLinkTask, so a change there lands in this one class. A task runs in its
+own threads (linkback.tasks' Worker, retroterm's reader); the core's ticker calls tick() a few dozen times a second
 to collect what changed (state, progress, requests, chat, the line lights) into the event store.
 Requests that go over a link queue behind the file being copied: the REST call waits a bounded time and
 otherwise answers {"op": id, "pending": true}; the result follows as an "op" message on the websocket."""
@@ -15,9 +15,9 @@ import os
 import threading
 import time
 
-from laplink import remote as lremote
-from laplink import tasks as ltasks
-from laplink.remote import Params
+from linkback import remote as lremote
+from linkback import tasks as ltasks
+from linkback.remote import Params
 
 from retroterm.flow import FlowMonitor, flow_parts, line_text, parse_flow
 

@@ -10,7 +10,7 @@ and the two connections that are not file browsers:
     Ll6Screen    the console of a PC running LapLink 6's DOS remote-control host (ll6.client)
     TcServe      our folders served to Total Commander (TC is the client; tcport.server)
 
-Everything that touches a link is called from one thread only (laplink.tasks.Worker). Paths on the remote
+Everything that touches a link is called from one thread only (linkback.tasks.Worker). Paths on the remote
 side are DOS paths ("C:\\DIR\\NAME"). The open_* functions below are the one seam where tests (and a
 GUI run without hardware) put their own lines in.
 """

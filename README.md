@@ -18,7 +18,7 @@ linkback is written in Python. It is compatible with:
   VT52/100/220/320, Heath-19, TeleVideo, Wyse, ADM, Prestel, Minitel and Tektronix 4010 emulations.
 
 On top of the protocol code there are a **headless core** with a REST API and a **web interface**
-(`llcore`), and **Tk windows** for the LapLink programs and the terminal.
+(`llcore`), and **Tk windows**: the two-pane file window (`linkback`), the remote screen and the terminal.
 
 It does not include, and does not need, any LapLink, Total Commander or Microsoft program on the modern
 side; the old machine runs its own original program. The bitmap fonts it ships for drawing the old
@@ -126,10 +126,10 @@ In Total Commander: Net > Port connection, LPT, Server (or Client). Then:
 `python3 -m tcport -p PORT help` lists the commands. TC 6.58 names files in the PC's Windows ANSI
 codepage (`--codepage cp1252`, `cp1251` ...); TC 11.x on NT also offers UTF-8.
 
-### The LapLink window (`laplink`)
+### The two-pane window (`linkback`)
 
-    python3 -m laplink
-    python3 -m laplink --kind llra -p /dev/ttyUSB0 --codepage hp200lx-cp437
+    python3 -m linkback
+    python3 -m linkback --kind llra -p /dev/ttyUSB0 --codepage hp200lx-cp437
 
 Two panes, this computer and the peer (any of the four kinds above); drag files from one pane to the
 other to copy them. Needs Tk.
@@ -207,7 +207,7 @@ are skipped otherwise). A full run takes several minutes.
 | `llra/` | LapLink Remote Access 2.11 client and server, serial and parallel; codepages |
 | `ll6/` | LapLink 6 DOS remote control; LapLink for Windows Cable link, file transfer, chat |
 | `tcport/` | Total Commander's port connection, client and server |
-| `laplink/` | the two-pane LapLink window and its session logic |
+| `linkback/` | the two-pane window and its session logic |
 | `retroterm/` | the terminal, its emulations and file transfer protocols |
 | `dosscreen/` | screen model and VGA / LCD renderers |
 | `llcore/` | the headless core, REST API, websocket and web interface |

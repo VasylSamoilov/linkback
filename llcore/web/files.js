@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright 2026 Vasyl Samoilov
-// The Files page (the start page): this computer | the LapLink peer, as in LapLink's own file window, with
-// the copy progress docked under the panes.
+// The Files page (the start page): this computer | the peer, side by side, with the copy progress docked
+// under the panes.
 import {
   act, api, ask, bytes, clear, confirmBox, fail, fileUrl, go, h, human, isoShort, laplinkTask, lineStrip, live, on, page, pref,
   select, state, taskLabel, toast, upload, duration,

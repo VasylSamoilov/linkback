@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
-"""laplink's session layer without a display: the Worker thread, copy plans and transfers, the file systems
+"""The linkback window's session layer without a display: the Worker thread, copy plans and transfers, the file systems
 over our own peers (LLRA against our FolderServer on a socket pair, tcport against our server on the
 simulated parallel cable), the Windows peer's adapter against a stand-in FileTransfer, and the config."""
 import datetime
@@ -12,11 +12,11 @@ import threading
 import time
 import unittest
 
-from laplink import remote, tasks
-from laplink.remote import Item, LocalFS, Params
+from linkback import remote, tasks
+from linkback.remote import Item, LocalFS, Params
 from tests.test_loop import PipeTransport
 
-SCRATCH = os.path.join(tempfile.gettempdir(), "linkback-tests", "laplink")
+SCRATCH = os.path.join(tempfile.gettempdir(), "linkback-tests", "gui")
 
 
 def scratch(prefix):
@@ -64,7 +64,7 @@ def run_transfer(worker, steps, title="copy"):
 
 class LlraPeer:
     """Our LLRA server stack (the "palmtop") on one end of a socket pair; the GUI's LlraFS gets the other
-    end through laplink.remote's transport seam."""
+    end through linkback.remote's transport seam."""
 
     def __init__(self, folder, cp="cp437", read_only=False):
         from llra.codepage import Codepage
@@ -390,7 +390,7 @@ class Local(unittest.TestCase):
         steps = plan("skip", move=True)
         self.assertEqual([(s.kind, s.state) for s in steps][:2], [("get", "skipped"), ("delete", "waiting")])
         # the Tk window: asked per file until an "… all" answer, then the copy starts; cancel starts nothing
-        from laplink.gui import App
+        from linkback.gui import App
 
         class Win:
             fs = LocalFS()
@@ -441,7 +441,7 @@ class ConfigFile(unittest.TestCase):
     def test_recent_without_password(self):
         d = scratch("cfg-")
         self.addCleanup(shutil.rmtree, d, True)
-        c = tasks.Config(os.path.join(d, "sub", "laplink.json"))
+        c = tasks.Config(os.path.join(d, "sub", "gui.json"))
         c.remember(Params(kind="llra", port="/dev/ttyUSB0", password="secret"))
         c.remember(Params(kind="tcport", port="parport:/dev/parport0"))
         c.remember(Params(kind="llra", port="/dev/ttyUSB0", codepage="hp200lx-cm866"))

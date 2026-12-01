@@ -353,7 +353,7 @@ def ports(h):
 
 @route("GET", "/api/codepages")
 def codepages(h):
-    from laplink import remote as lremote
+    from linkback import remote as lremote
     from llra.codepage import list_codepages
     q = h.query()
     if q.get("kind"):
@@ -444,7 +444,7 @@ def _local_path(q, key="path"):
 
 @route("GET", "/api/local/list")
 def local_list(h):
-    from laplink.remote import LocalFS
+    from linkback.remote import LocalFS
     q = h.query()
     path = _local_path(q) if q.get("path") else os.path.expanduser("~")
     fs = LocalFS()
@@ -470,7 +470,7 @@ def local_mkdir(h):
 
 @route("POST", "/api/local/rename")
 def local_rename(h):
-    from laplink.remote import LocalFS
+    from linkback.remote import LocalFS
     b = h.body()
     path = _local_path(b)
     try:
@@ -484,7 +484,7 @@ def local_rename(h):
 
 @route("POST", "/api/local/delete")
 def local_delete(h):
-    from laplink.remote import LocalFS
+    from linkback.remote import LocalFS
     errors, paths = [], [os.path.abspath(os.path.expanduser(p)) for p in need(h.body(), "paths", list)]
     for path in paths:
         try:

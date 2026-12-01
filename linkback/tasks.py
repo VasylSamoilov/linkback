@@ -102,7 +102,7 @@ class Worker:
     """The owner thread of one file system (fs); see the module text. notify(): called from the worker
     thread when something is ready for deliver() (the window may ignore it and just poll)."""
 
-    def __init__(self, fs, name="laplink", notify=None):
+    def __init__(self, fs, name="linkback", notify=None):
         self.fs = fs
         self.ops = queue.Queue()
         self.results = queue.Queue()
@@ -490,14 +490,14 @@ def config_path():
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     if os.name == "nt":
         base = os.environ.get("APPDATA") or base
-    return os.path.join(base, "linkback", "laplink.json")
+    return os.path.join(base, "linkback", "gui.json")
 
 
 class Config:
     MAX_RECENT = 12
 
     def __init__(self, path=None):
-        self.path = path or os.environ.get("LAPLINK_CONFIG") or config_path()
+        self.path = path or os.environ.get("LINKBACK_CONFIG") or config_path()
         self.data = {}
         try:
             with open(self.path, encoding="utf-8") as f:

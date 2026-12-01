@@ -16,12 +16,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from laplink import remote
+from linkback import remote
 from llcore import ws
 from llcore.client import Client, ClientError
 from llcore.core import Core
 from llcore.server import Server
-from tests.test_laplink import LlraPeer
+from tests.test_linkback_gui import LlraPeer
 from tests.test_loop import PipeTransport
 
 SCRATCH = os.path.join(tempfile.gettempdir(), "linkback-tests", "core")

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
-"""The LapLink window: this computer and the other end side by side, as in LapLink's own file window.
+"""The linkback window: this computer and the other end side by side.
 
 Two panes (sortable tables with a path bar, the remote's drive picker with free space, back, up and
 refresh), a toolbar (Copy →, ← Copy, Move, Rename, New folder, Delete, the codepage of the remote names,
@@ -11,7 +11,7 @@ commander: Tab switches panes,
 Enter opens, Backspace goes up, F5 copy, F6 move, Shift+F6 rename, F7 new folder, F8 / Del delete,
 Ins / Space mark, Ctrl+A all. Files can be dragged from one pane to the other.
 
-The links run in laplink.tasks.Worker threads; this module only shows their results (a tick every 100 ms
+The links run in linkback.tasks.Worker threads; this module only shows their results (a tick every 100 ms
 reads the progress), so the window never waits for a link. Theme and form helpers: retroterm/tkforms.py.
 """
 import glob
@@ -74,10 +74,10 @@ class FileTable(Table):
         self.dirs = set()
         self.order = ("name", False)
         try:
-            bold = tkfont.nametofont("LaplinkBold")
+            bold = tkfont.nametofont("LinkbackBold")
         except tk.TclError:
             body = tkfont.nametofont("SunValleyBodyFont").actual()
-            bold = tkfont.Font(name="LaplinkBold", family=body["family"], size=body["size"], weight="bold")
+            bold = tkfont.Font(name="LinkbackBold", family=body["family"], size=body["size"], weight="bold")
         self.tree.tag_configure("dir", font=bold)
         self.tree.tag_configure("up", font=bold)
         self.tree.column("date", stretch=False)         # only the name column takes the spare width
@@ -432,7 +432,7 @@ class Pane(ttk.Frame):
 class App:
     def __init__(self, theme="auto", config=None):
         self.root = tk.Tk()
-        self.root.title("LapLink")
+        self.root.title("linkback")
         self.root.report_callback_exception = self._callback_error
         self.config = config if config is not None else tasks.Config()
         dark = os_dark() if theme == "auto" else theme == "dark"
@@ -450,7 +450,7 @@ class App:
         self.shown_transfer = None
         self.msg_until = 0
         self.auto_msg = False
-        self.local_worker = tasks.Worker(LocalFS(), "laplink-local")
+        self.local_worker = tasks.Worker(LocalFS(), "linkback-local")
         self._menus()
         self._toolbar()
         self._statusbar()
@@ -567,7 +567,7 @@ class App:
                          ("Compare by MD5", self.md5_compare, lambda: caps("md5")() and self.files_on())],
             "View": [("Transfer queue", self.toggle_queue, None, "Ctrl+J", self.queue_on), None,
                      ("Dark mode", self.toggle_dark, None, None, self.dark)],
-            "Help": [("Keyboard", self.keys_help, None, "F1"), ("About LapLink", self.about)]}
+            "Help": [("Keyboard", self.keys_help, None, "F1"), ("About linkback", self.about)]}
         for title, items in spec.items():
             m = tk.Menu(bar, tearoff=0)
             bar.add_cascade(label=title, menu=m, underline=0)
@@ -937,7 +937,7 @@ class App:
             verb, ("“%s”" % names[0]) if len(names) == 1 else what, " (%s)" % human(size) if size else "",
             src.title.cget("text"), dst.title.cget("text")))
         f.add("to", "To", value=dst.path, width=50)
-        # the core's choices (laplink/tasks.py): ask for each file (this one or all the rest), or one for all
+        # the core's choices (linkback/tasks.py): ask for each file (this one or all the rest), or one for all
         choices = [("ask", "Ask for each file"), ("overwrite", "Overwrite all"), ("older", "Overwrite older only"),
                    ("skip", "Skip all"), ("rename", "Keep both (new names)")]
         if "resume" in fs.caps:
@@ -1200,9 +1200,9 @@ class App:
             "Drag files from one pane onto the other to copy them.")))
 
     def about(self):
-        self.show_text("About LapLink", "LapLink: file transfer and more with the LapLink family, part of "
-                       "linkback.\nGPL-2.0-or-later.\n\nLapLink Remote Access 2.11 (HP 200LX, DOS), "
-                       "LapLink 6's DOS host,\nLapLink for Windows 6.0, Total Commander's port connection.\n\n"
+        self.show_text("About linkback", "linkback – A Cable to the Past\nGPL-2.0-or-later.\n\n"
+                       "Two-pane file transfer, compatible with LapLink Remote Access 2.11, LapLink 6,\n"
+                       "LapLink for Windows 6.0 and Total Commander's port connection.\n\n"
                        "The window's theme is Sun Valley (sv-ttk 2.6.0) by rdbende, MIT licence\n"
                        "(retroterm/theme/LICENSE).")
 
@@ -1243,7 +1243,7 @@ class App:
             p.serve, p.printers = [], []
         fs = remote.make_fs(p)
         self.fs, self.params = fs, p
-        self.worker = tasks.Worker(fs, "laplink-" + p.kind)
+        self.worker = tasks.Worker(fs, "linkback-" + p.kind)
         self.events, self.chat_lines = [], []
         self.cp_box.configure(values=remote.codepages(p.kind))
         self.cp_var.set(p.codepage)
@@ -1265,7 +1265,7 @@ class App:
             return
         self.config.remember(p)
         self.message("connected to %s" % fs.peer)
-        self.root.title("LapLink — %s (%s, %s)" % (fs.peer, SHORT.get(p.kind, p.kind), p.port))
+        self.root.title("linkback — %s (%s, %s)" % (fs.peer, SHORT.get(p.kind, p.kind), p.port))
         if fs.is_files:
             self.right.attach(fs, self.worker, fs.peer, SHORT.get(p.kind, p.kind))
         elif fs.kind == "ll6":
@@ -1310,7 +1310,7 @@ class App:
         self.right.detach("Not connected.\n\nConnection › Connect… (Ctrl+N)")
         self.right.title.configure(text="Other computer")
         self.right.sub.configure(text="")
-        self.root.title("LapLink")
+        self.root.title("linkback")
         if self.active is self.right:
             self.set_active(self.left)
             self.left.table.tree.focus_set()
@@ -1318,7 +1318,7 @@ class App:
         if not quiet:
             self.message("disconnected")
 
-    # ---- tool windows (laplink/windows.py)
+    # ---- tool windows (linkback/windows.py)
     def server_window(self):
         from .windows import ServerWindow
         w = self.windows.get("server")
@@ -1395,10 +1395,11 @@ class App:
 
 def main(argv=None):
     import argparse
-    ap = argparse.ArgumentParser(prog="laplink", description="LapLink: two-pane file transfer with LLRA, "
-                                 "LapLink 6 and LapLink for Windows peers and Total Commander's port connection.")
+    ap = argparse.ArgumentParser(prog="linkback", description="linkback: two-pane file transfer, compatible with "
+                                 "LapLink Remote Access 2.11, LapLink 6, LapLink for Windows 6.0 and Total "
+                                 "Commander's port connection.")
     ap.add_argument("--theme", default=None, choices=["auto", "light", "dark"])
-    ap.add_argument("--config", help="settings file (default ~/.config/linkback/laplink.json)")
+    ap.add_argument("--config", help="settings file (default ~/.config/linkback/gui.json)")
     ap.add_argument("--kind", choices=sorted(KINDS), help="connect at start: the other end")
     ap.add_argument("-p", "--port", help="connect at start: the port")
     ap.add_argument("--codepage", help="connect at start: the remote names' codepage")

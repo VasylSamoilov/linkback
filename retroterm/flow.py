@@ -9,7 +9,7 @@ is (termios has no DSR/DTR flow), so SerialConnection holds its writes while DSR
 line without a UART (a pty, Telnet, DOSBox, socket://) XON/XOFF is ours (connection.SoftFlowConnection).
 
 line_text(info) -> "/dev/ttyUSB0 · 19200 8N1 · RTS/CTS" from a line_info() dict (retroterm's
-Connection.line_info(), laplink's FS.line_info()); non-serial lines show their transport instead.
+Connection.line_info(), linkback.remote's FS.line_info()); non-serial lines show their transport instead.
 
 FlowMonitor.poll(conn) reads what the line can tell: "TX held" while CTS (DSR) is low and there is data
 to send; "TX stalled (XOFF?)" when the driver does XON/XOFF and its output queue (TIOCOUTQ) does not

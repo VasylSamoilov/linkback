@@ -26,7 +26,7 @@ def jsonable(v):
 
 
 def item_dict(item):
-    """A laplink.remote.Item as JSON."""
+    """A linkback.remote.Item as JSON."""
     return {"name": item.name, "size": item.size, "dir": item.is_dir, "attr": item.attr,
             "attr_text": item.attr_text,
             "mtime": item.mtime.isoformat(timespec="seconds") if item.mtime is not None else None}

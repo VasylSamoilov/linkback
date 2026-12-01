@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
-"""The LapLink window's dialogs and tool windows: Connect (with the recent connections), Server mode (our
+"""The linkback window's dialogs and tool windows: Connect (with the recent connections), Server mode (our
 folders and printers for the other end, with its requests live), the Windows peer's chat, LapLink 6's
 remote screen with a key bar, and the MD5 comparison with a Total Commander server."""
 import hashlib

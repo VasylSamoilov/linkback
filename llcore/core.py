@@ -261,7 +261,7 @@ class Core:
                 "core": self.info()}
 
     def info(self):
-        from laplink import remote as lremote
+        from linkback import remote as lremote
         from retroterm import emulation
         from retroterm.terminal import available_protocols
         return {"name": "llcore", "started": self.started, "state_dir": self.state_dir,
