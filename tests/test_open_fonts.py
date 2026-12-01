@@ -3,9 +3,8 @@
 """The open VGA font set (fonts/open-vga-<codepage>-8x<h> and -9x<h>, built by fonts/openvga.py from VileR's
 Oldschool PC Font Pack): one font per codepage and size, its encoding the codepage's own (llra.codepage screen
 glyphs), every glyph the font lacks listed as missing and nothing else blank; the 9-dot fonts carry IBM's 9-dot
-forms and their own 9th column; the renderers use the set where this copy has no MS-DOS font, the VGA's 9-dot
-cells the 9-dot fonts."""
-import contextlib
+forms and their own 9th column; the VGA look uses the 9-dot fonts always, the codepage looks (VGA + DOS
+codepage, EGA) the 8-dot ones where this copy has no MS-DOS font."""
 import json
 import os
 import unicodedata
@@ -176,12 +175,12 @@ class OpenFontRendering(unittest.TestCase):
                     self.assertEqual(fs.missing, [])
 
     def test_nine_dot_cells_use_nine_dot_fonts(self):
-        """FontSet with 9 dots (vga.Raster's cells): the open 9-dot font as it is, 9 wide; with 8 dots
-        (retroterm's Tek text) the 8-dot font, unchanged."""
+        """FontSet with 9 dots in the VGA look (vga.Raster's default): the open 9-dot font as it is, 9 wide;
+        with 8 dots (retroterm's Tek text) the 8-dot font, unchanged."""
         for name in ("cp437", "cp1125", "koi8-u", "cp1251"):
             for h in SIZES:
                 with self.subTest(cp=name, h=h), self.without_msdos():
-                    fs = vga.FontSet(Codepage(name), h, 9)
+                    fs = vga.FontSet(Codepage(name), h, 9, "vga")
                     self.assertEqual(fs.source, f"open-vga-{name}-9x{h}")
                     self.assertEqual(fs.glyphs, lcd.Font(fs.source).glyphs)
                     fs8 = vga.FontSet(Codepage(name), h)
@@ -192,18 +191,12 @@ class OpenFontRendering(unittest.TestCase):
             self.assertEqual(ras.font(16).source, "open-vga-cp1125-9x16")
 
     def test_eight_dot_font_gets_the_vga_ninth_column(self):
-        """An 8-dot font in 9-dot cells (MS-DOS's, which has only 8-dot forms): the 9th column is the VGA's,
-        C0h-DFh repeat column 8, else blank."""
+        """An 8-dot font in 9-dot cells (VGA + DOS codepage: MS-DOS's, which has only 8-dot forms, else the
+        open 8-dot one): the 9th column is the VGA's, C0h-DFh repeat column 8, else blank."""
         name = "msdos-cp437-8x16"
         if not os.path.isfile(os.path.join(FONTS, name + ".json")):
             name = "open-vga-cp437-8x16"
-            real = os.path.isfile
-            hide = lambda p: real(p) and not os.path.basename(p).startswith(("msdos-", "open-vga-cp437-9x"))
-            ctx = mock.patch("dosscreen.vga.os.path.isfile", side_effect=hide)
-        else:
-            ctx = contextlib.nullcontext()
-        with ctx:
-            fs = vga.FontSet(Codepage("cp437"), 16, 9)
+        fs = vga.FontSet(Codepage("cp437"), 16, 9, "vga-cp")
         self.assertEqual(fs.source, name)
         f8 = lcd.Font(name).glyphs
         for b in range(256):
@@ -211,10 +204,13 @@ class OpenFontRendering(unittest.TestCase):
             self.assertEqual([r[8] for r in fs.glyphs[b]], [r[7] if 0xC0 <= b <= 0xDF else 0 for r in f8[b]])
 
     def test_msdos_preferred_when_present(self):
+        """The codepage looks (VGA + DOS codepage, EGA) take the MS-DOS font; the VGA look never does."""
         if not os.path.isfile(os.path.join(FONTS, "msdos-cp437-8x16.json")):
             self.skipTest("no MS-DOS fonts in this copy")
         self.assertEqual(vga.FontSet(Codepage("cp437"), 16).source, "msdos-cp437-8x16")
-        self.assertEqual(vga.FontSet(Codepage("cp437"), 16, 9).source, "msdos-cp437-8x16")
+        self.assertEqual(vga.FontSet(Codepage("cp437"), 16, 9, "vga-cp").source, "msdos-cp437-8x16")
+        self.assertEqual(vga.FontSet(Codepage("cp437"), 14, 8, "ega").source, "msdos-cp437-8x14")
+        self.assertEqual(vga.FontSet(Codepage("cp437"), 16, 9, "vga").source, "open-vga-cp437-9x16")
 
     def test_missing_falls_back_by_unicode(self):
         """A byte the open font lacks is drawn by the by-Unicode path (here the '?' glyph), and is listed."""
@@ -224,7 +220,7 @@ class OpenFontRendering(unittest.TestCase):
         q = lcd.glyphs_by_char("8x16", fs.source)["?"]
         self.assertEqual(fs.glyphs[0xC0], q)
         self.assertEqual(fs.glyphs[0xE0], lcd.Font(fs.source).glyphs[0xE0])     # alef from the font
-        fs = vga.FontSet(Codepage("cp1255"), 16, 9)
+        fs = vga.FontSet(Codepage("cp1255"), 16, 9, "vga")
         self.assertEqual(fs.source, "open-vga-cp1255-9x16")
         self.assertEqual(fs.missing, sorted(MISSING["cp1255"]))
         self.assertEqual(fs.glyphs[0xC0], [list(r) + [r[7]] for r in q])         # '?', the VGA's 9th column

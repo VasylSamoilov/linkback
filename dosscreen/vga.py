@@ -1,15 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
-"""Pixels of a remote DOS screen as a VGA adapter shows them, from real PC fonts (fonts/: MS-DOS EGA.CPI
+"""Pixels of a remote DOS screen as a PC display adapter shows them, from real PC fonts (fonts/: MS-DOS EGA.CPI
 fonts per codepage where this copy has them, KEYRUS, the open IBM VGA set open-vga-* per codepage, and the
 others by Unicode).
 
-Text: 9-dot cells with the glyphs of FontSet(cp, h, 9): a 9-dot font (open-vga-<codepage>-9x<h>, the IBM VGA's
-9-dot forms) brings its own 9th column; an 8-dot font gets the VGA's: for bytes C0h-DFh the 9th column repeats
-the 8th (line drawing joins), else it is background. Attribute: low nibble foreground, bits 4-6 background, bit 7 blink (or a bright background
+Three looks (LOOKS):
+  vga     "VGA": the bare VGA, its ROM shapes: the open set's 9-dot fonts (open-vga-<codepage>-9x<h>, IBM's
+          9-dot forms with their own 9th column) in 9-dot cells, 720x400 for 25 rows. MS-DOS fonts are not used.
+  vga-cp  "VGA + DOS codepage": what a VGA shows after DOS loads a codepage font: 8-dot glyphs (the MS-DOS
+          font where this copy has it, a map's own font, else the open set's 8-dot one) in 9-dot cells, the
+          9th column by the VGA's rule: for bytes C0h-DFh it repeats the 8th (line drawing joins), else it is
+          background.
+  ega     "EGA": 8-dot glyphs (as vga-cp) in 8-dot cells, 8x14 for 25 rows (640x350), 8x8 for 43 (and 50)
+          rows; mode 7 as the EGA on a monochrome monitor: 9x14 with the VGA's 9th-column rule (720x350).
+          The EGA's 16 colours are the VGA's default text palette.
+Attribute: low nibble foreground, bits 4-6 background, bit 7 blink (or a bright background
 when blinking is off). Mode 7 follows MDA rules: 70h inverse, x1h underline, bit 3 intensity, 00h/08h/80h/88h
 hidden. Blinking: cursor every 8 frames, characters every 16 frames at 70 Hz (about 4.4 and 2.2 Hz).
-Display shape 4:3 with integer factors per axis (Raster.factors).
+The cursor shape is in the VGA's cell lines; a shorter cell (EGA 14 lines) keeps its distance from the
+bottom (cursor_lines). Display shape 4:3 with integer factors per axis (Raster.factors).
 """
 import os
 
@@ -21,10 +30,36 @@ BLINK_HALF_PERIOD = 16 / 70
 MONO = {"normal": (0xAA, 0xAA, 0xAA), "bright": (0xFF, 0xFF, 0xFF), "black": (0, 0, 0)}
 
 
-def text_cell_height(mode, rows):
+LOOKS = {"vga": "VGA", "vga-cp": "VGA + DOS codepage", "ega": "EGA"}
+
+
+def check_look(look):
+    if look not in LOOKS:
+        raise ValueError("look: one of " + ", ".join(LOOKS))
+    return look
+
+
+def text_cell_height(mode, rows, look="vga"):
     if mode == 7:
         return 14
+    if look == "ega":
+        return 8 if rows in (43, 50) else 14
     return {25: 16, 28: 14, 43: 8, 50: 8}.get(rows, 16)
+
+
+def cell_dots(look, mode):
+    """The text cell's width in dots (80 columns): 9 on the VGA, 8 on the EGA (9 in mode 7, as the MDA)."""
+    return 8 if look == "ega" and mode != 7 else 9
+
+
+def cursor_lines(shape, mode, rows, look="vga"):
+    """The cursor's first and last line in the look's cell: the shape counts the VGA's lines; a shorter cell
+    keeps each line's distance from the bottom (16-line 14,15 -> 14-line 12,13)."""
+    a, b = shape[0] & 0x1F, shape[1] & 0x1F
+    d = text_cell_height(mode, rows) - text_cell_height(mode, rows, look)
+    if d > 0:
+        a, b = max(0, a - d), max(0, b - d)
+    return a, b
 
 
 def default_palette256():
@@ -43,23 +78,24 @@ def default_palette256():
 
 
 class FontSet:
-    """256 glyphs for a codepage at a cell height: the codepage's own PC font if there is one (the MS-DOS
-    font when this copy has it, a map's own font, else the open VGA set: open-vga-<codepage>), else each
-    character from any font of that height by its Unicode value (KEYRUS first), else a look-alike, else '?'.
-    Bytes the open set lists as missing (its font has no glyph for that character) take the same by-Unicode
-    path; self.missing lists them.
+    """256 glyphs for a codepage at a cell height: the codepage's own PC font, else each character from any
+    font of that height by its Unicode value (KEYRUS first), else a look-alike, else '?'. Bytes the open set
+    lists as missing (its font has no glyph for that character) take the same by-Unicode path; self.missing
+    lists them.
 
-    dots 9 (the VGA's 9-dot text cells): every glyph 9 wide. Each source's 9-dot font comes before its 8-dot
-    one (open-vga-<codepage>-9x<h>, IBM's 9-dot forms, with its own 9th column); an 8-dot glyph gets the VGA's
-    9th column (C0h-DFh repeat column 8, else blank), once, here. The MS-DOS fonts have only 8-dot forms (as
-    MS-DOS loads them into the VGA), so where this copy has them they still win. dots 8: 8 wide, as before."""
+    The own font by look: "vga" (the bare VGA): the open set only, its 9-dot font (open-vga-<codepage>-9x<h>,
+    IBM's 9-dot forms, with its own 9th column) when dots is 9. "vga-cp" and "ega" (a codepage font DOS
+    loaded): 8-dot fonts, the MS-DOS font when this copy has it, a map's own font, else the open set's 8-dot.
+    dots 9 (the VGA's 9-dot text cells): every glyph 9 wide, an 8-dot glyph with the VGA's 9th column
+    (C0h-DFh repeat column 8, else blank), once, here. dots 8: 8 wide."""
 
-    def __init__(self, cp, height, dots=8):
-        self.height, self.dots = height, dots
+    def __init__(self, cp, height, dots=8, look="vga-cp"):
+        self.height, self.dots, self.look = height, dots, check_look(look)
         own = stem = None
-        widths = (9, 8) if dots == 9 else (8,)
-        for s in (f"msdos-{cp.name}", cp.name, "keyrus-866" if cp.name in ("keyrus-866",) else None,
-                  f"open-vga-{cp.name}"):
+        widths = (9, 8) if dots == 9 and look == "vga" else (8,)
+        stems = (f"open-vga-{cp.name}",) if look == "vga" else \
+            (f"msdos-{cp.name}", cp.name, "keyrus-866" if cp.name in ("keyrus-866",) else None, f"open-vga-{cp.name}")
+        for s in stems:
             cand = next((f"{s}-{w}x{height}" for w in widths if s
                          and os.path.isfile(os.path.join(FONT_DIR, f"{s}-{w}x{height}.json"))), None)
             if cand:
@@ -106,25 +142,31 @@ def mosaic_row(code, r, h, w=9):
 
 
 class Raster:
-    def __init__(self, screen, cp, aspect="4:3", scale=2):
+    def __init__(self, screen, cp, aspect="4:3", scale=2, look="vga"):
         self.s, self.cp = screen, cp
         self.aspect, self.scale = aspect, scale
+        self.look = check_look(look)
         self.fonts = {}
         self.pal256 = default_palette256()
 
-    def font(self, height):
-        f = self.fonts.get(height)
+    def font(self, height, dots=9):
+        f = self.fonts.get((height, dots))
         if f is None:
-            f = self.fonts[height] = FontSet(self.cp, height, 9)
+            f = self.fonts[(height, dots)] = FontSet(self.cp, height, dots, self.look)
         return f
 
     # ---- geometry
+    def cell(self):
+        """(cell width at 80 columns, cell height) of the text mode in this look."""
+        s = self.s
+        return cell_dots(self.look, s.mode), text_cell_height(s.mode, s.rows, self.look)
+
     def size(self):
         s = self.s
         if s.graphics:
             return s.width_px, s.height_px
-        h = text_cell_height(s.mode, s.rows)
-        cw = 18 if s.cols <= 40 else 9
+        dots, h = self.cell()
+        cw = 2 * dots if s.cols <= 40 else dots
         return s.cols * cw, s.rows * h
 
     def factors(self):
@@ -138,7 +180,8 @@ class Raster:
     def text_grid(self):
         """(rows, cols, cell width, cell height) of a text mode, scale 1."""
         s = self.s
-        return s.rows, s.cols, 18 if s.cols <= 40 else 9, text_cell_height(s.mode, s.rows)
+        dots, h = self.cell()
+        return s.rows, s.cols, 2 * dots if s.cols <= 40 else dots, h
 
     def cell_key(self, row, col, blink_on=True, cursor_on=True):
         """What a cell's pixels depend on, to redraw only cells that changed."""
@@ -174,29 +217,28 @@ class Raster:
         """Rows of (r,g,b) for one text cell, scale 1."""
         s = self.s
         ch, attr = s.cell(row, col)
-        h = text_cell_height(s.mode, s.rows)
-        glyph = self.font(h).glyphs[ch]
+        w, h = self.cell()
+        glyph = self.font(h, w).glyphs[ch]
         fg, bg, underline = self.colours(attr, blink_on)
         cur = cursor_on and s.cursor_visible and s.cursor == (row, col) and not s.view_offset
-        a, b = s.cursor_shape
-        a, b = a & 0x1F, b & 0x1F
+        a, b = cursor_lines(s.cursor_shape, s.mode, s.rows, self.look)
         wide = s.cols <= 40
         mosaic, dh = s.extra(row, col)
         out = []
         for r in range(h):
             if dh:                           # double height: this half of the glyph, each row twice
                 r0 = (r // 2) + (h // 2 if dh == 2 else 0)
-                g = glyph[r0] if r0 < len(glyph) else [0] * 9
+                g = glyph[r0] if r0 < len(glyph) else [0] * w
             else:
-                g = glyph[r] if r < len(glyph) else [0] * 9
-            px = list(g[:9])                 # 9 wide: FontSet(dots=9) gives the 9th column
+                g = glyph[r] if r < len(glyph) else [0] * w
+            px = list(g[:w])                 # w wide: FontSet(dots=w) gives the 9th column
             if mosaic & 0x80:
-                px = mosaic_row(mosaic, r if not dh else (r // 2) + (h // 2 if dh == 2 else 0), h)
+                px = mosaic_row(mosaic, r if not dh else (r // 2) + (h // 2 if dh == 2 else 0), h, w)
             if underline and r == h - 1:
-                px = [1] * 9
+                px = [1] * w
             if cur and a <= r <= b:
-                px = [1] * 9
-                line = [fg] * 9
+                px = [1] * w
+                line = [fg] * w
             else:
                 line = [fg if p else bg for p in px]
             if wide:

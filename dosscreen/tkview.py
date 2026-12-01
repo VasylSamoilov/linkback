@@ -25,14 +25,15 @@ def _hex(c):
 
 class ScreenWindow:
     def __init__(self, screen, cp, scale=2, aspect="4:3", title="DOS screen", status=None, on_key=None,
-                 raster=None, on_event=None, background="black", status_bar=True, master=None):
-        """raster: what draws the cells (default the VGA Raster; dosscreen.lcd.Rasterizer for the palmtop
-        LCD). on_event(tk event): every key press instead of on_key, for a program with its own key map
+                 raster=None, on_event=None, background="black", status_bar=True, master=None, look="vga"):
+        """raster: what draws the cells (default the PC Raster in `look`: vga, vga-cp or ega, see vga.LOOKS;
+        dosscreen.lcd.Rasterizer for the palmtop LCD). on_event(tk event): every key press instead of on_key,
+        for a program with its own key map
         (its return value is the binding's: "break" keeps Tk's own key bindings out). status_bar=False:
         no status line under the screen (the program has its own). master: open as a Toplevel of that
         program's window instead of a Tk of its own (it stops drawing when closed)."""
         self.s, self.cp = screen, cp
-        self.ras = raster or Raster(screen, cp, aspect, scale)
+        self.ras = raster or Raster(screen, cp, aspect, scale, look)
         self.status = status or (lambda: "")
         self.on_key = on_key
         self.on_event = on_event
@@ -58,6 +59,16 @@ class ScreenWindow:
 
     def _changed(self, what):
         self.dirty.add(what if isinstance(what, str) else what[0] if what[0] == "rect" else what)
+
+    def set_raster(self, raster):
+        """Draw with another raster from now on (a new look): the picture is redrawn whole."""
+        self.ras = raster
+        self.geom = None
+        self.dirty.add("all")
+
+    def set_look(self, look):
+        """The PC looks (vga.LOOKS) for this screen, at the present scale and aspect."""
+        self.set_raster(Raster(self.s, self.cp, self.ras.aspect, self.ras.scale, look))
 
     def _rescale(self, d):
         self.ras.scale = max(1, min(6, self.ras.scale + d))
