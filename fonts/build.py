@@ -2,13 +2,15 @@
 # Copyright 2026 Vasyl Samoilov
 """Build the palmtop font exports and code page maps.
 
-    python3 fonts/build.py ROM.BIN      (or HP200LX_ROM=ROM.BIN; the work folder with the outputs, the
-                                         helper modules render.py and fnt.py and the expanded KEYBEZ files
-                                         keybez/FON.OUT and keybez/KEYBEZ.KTX: HP200LX_FONT_WORK, default
-                                         the current directory)
+    python3 fonts/build.py ROM.BIN [KEYBEZ_DIR [OUT_DIR]]
 
-The helper modules are not part of this repository: render.py provides sheet(glyphs, png_path) (a PNG
-preview sheet), fnt.py find_fnts(data) and parse(data, offset) (the Windows 2.0 .FNT resources in a .FON).
+  ROM.BIN     an image of your own palmtop's ROM (or HP200LX_ROM)
+  KEYBEZ_DIR  the expanded KEYBEZ files FON.OUT (KEYBEZ.FON expanded) and KEYBEZ.KTX (KEYBEZ.KIT
+              expanded); or HP200LX_KEYBEZ; default OUT_DIR/keybez. fonts/README.md says how to expand them.
+  OUT_DIR     where the outputs go (or HP200LX_FONT_WORK); default the current directory
+
+The helper modules next to this script: fnt.py (the Windows 2.0 .FNT resources in a .FON) and render.py
+(a PNG preview sheet per font; written only when Pillow is installed).
 
 Sources (ROM.BIN: an image of your own palmtop's ROM):
   ROM.BIN 0x118260  font block: header words (+0 cp tables, +2..+8 fonts 1-4, offsets from header),
@@ -17,17 +19,26 @@ Sources (ROM.BIN: an image of your own palmtop's ROM):
   ROM.BIN 0xC2E4    8x8 lower-half font the BIOS uses in its mode 20h.
   KEYBEZ.FON        (expanded) Windows 2.0 FNT x4 "CougCY", chars 32..137 = KIT index 512..617.
   KEYBEZ.KIT        (expanded) [cm866] CharMapping used by the cm866 kits (codepage 866).
-Outputs in this directory: <name>.psf (PSF2), <name>.json (glyph bitmaps), map-<name>.json, <name>.png
+Outputs in OUT_DIR: <name>.psf (PSF2), <name>.json (glyph bitmaps), map-<name>.json, <name>.png (with
+Pillow) for rom-*, keybez-cm866-* and bios-mode20-8x8, and rom-fontblock-index.json (the font block's glyph
+index to Unicode). This repository ships the rom-* and keybez-* fonts and maps, not bios-mode20-8x8.
 """
 import json, struct, os, sys
-OUT = os.environ.get('HP200LX_FONT_WORK') or os.getcwd()
-sys.path.insert(0, OUT)
-from render import sheet
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from fnt import find_fnts, parse
+try:
+    from render import sheet
+except ImportError:             # no Pillow: no PNG previews
+    sheet = None
 
 ROMF = sys.argv[1] if len(sys.argv) > 1 else os.environ.get('HP200LX_ROM')
 if not ROMF:
-    sys.exit('usage: build.py ROM.BIN (the palmtop ROM dump), or set HP200LX_ROM')
+    sys.exit('usage: build.py ROM.BIN [KEYBEZ_DIR [OUT_DIR]] (ROM.BIN: your palmtop ROM image), or set HP200LX_ROM')
+OUT = (sys.argv[3] if len(sys.argv) > 3 else None) or os.environ.get('HP200LX_FONT_WORK') or os.getcwd()
+KEYBEZ = (sys.argv[2] if len(sys.argv) > 2 else None) or os.environ.get('HP200LX_KEYBEZ') \
+    or os.path.join(OUT, 'keybez')
+os.makedirs(OUT, exist_ok=True)
 rom = open(ROMF, 'rb').read()
 H = 0x118260
 hw = struct.unpack_from('<5H', rom, H)
@@ -96,7 +107,8 @@ def export(name, w, h, glyphs, source, unicode_map=None, note=None):
          'source': source, 'glyphs': [d.hex() for d in data]}
     if note: j['note'] = note
     json.dump(j, open(os.path.join(OUT, name + '.json'), 'w'), indent=0)
-    sheet({c: glyphs[c] for c in range(256)}, os.path.join(OUT, name + '.png'))
+    if sheet:
+        sheet({c: glyphs[c] for c in range(256)}, os.path.join(OUT, name + '.png'))
 
 def export_map(name, umap, source, extra=None):
     j = {'name': name, 'source': source,
@@ -133,12 +145,12 @@ export('bios-mode20-8x8', 8, 8, gl, 'ROM.BIN@0xC2E4 (128 glyphs)',
 made.append('bios-mode20-8x8')
 
 # 3. KEYBEZ: FON glyphs + [cm866] CharMapping
-fon = open(os.path.join(OUT, 'keybez/FON.OUT'), 'rb').read()
+fon = open(os.path.join(KEYBEZ, 'FON.OUT'), 'rb').read()
 fnts = []
 for o in find_fnts(fon):
     try: fnts.append((o, parse(fon, o)))
     except IndexError: pass
-kit = open(os.path.join(OUT, 'keybez/KEYBEZ.KTX'), 'rb').read().decode('latin1').replace('\r', '')
+kit = open(os.path.join(KEYBEZ, 'KEYBEZ.KTX'), 'rb').read().decode('latin1').replace('\r', '')
 
 def kit_section(name):
     lines = kit.split('\n[' + name + ']\n', 1)[1].split('\n\n', 1)[0].strip().split('\n')
@@ -173,7 +185,8 @@ for f, (w, h) in enumerate(SIZES):
         fg = {c: blank(w, h) for c in range(256)}
         for c, rows in fd['glyphs'].items():
             if c < 256: fg[c] = [r + [0] * (w - len(r)) for r in rows]
-        sheet(fg, os.path.join(OUT, 'keybez-fon-8x8-raw.png'))
+        if sheet:
+            sheet(fg, os.path.join(OUT, 'keybez-fon-8x8-raw.png'))
 umap = {}
 for b in range(256):
     umap[b] = u437(b) if b < 128 else bytes([b]).decode('cp866')

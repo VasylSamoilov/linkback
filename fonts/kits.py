@@ -3,8 +3,11 @@
 """Build every KEYBEZ character set (all CharMapping sections of all D:\\BIN\\*.KIT) at all 4 sizes,
 plus code page maps for them and for the 6 ROM font-block tables.
 
-    python3 fonts/kits.py ROM.BIN       (or HP200LX_ROM; work folder HP200LX_FONT_WORK as for build.py,
-                                         with the expanded keybez/FON.OUT and keybez/*.KTX kit files)
+    python3 fonts/kits.py ROM.BIN [KEYBEZ_DIR [OUT_DIR]]
+
+  ROM.BIN, KEYBEZ_DIR, OUT_DIR (and HP200LX_ROM, HP200LX_KEYBEZ, HP200LX_FONT_WORK) as for build.py;
+  KEYBEZ_DIR holds FON.OUT (KEYBEZ.FON expanded) and every kit expanded as <NAME>.KTX (KEYBEZ.KTX,
+  COUNTRY.KTX, LATIN.KTX ...). Run build.py first: this script rewrites its map-rom-* files (same rule).
 
 Glyph sources (KEYBEZ.KIT doc, KEYBEZ.KTX lines 200-209):
   0..255   ROM font block CP437 glyphs, 256..356 ROM extra glyphs, 512.. KEYBEZ.FON chars (index-512+32).
@@ -13,14 +16,21 @@ Map rule: unchanged byte -> CP437 char; remapped byte -> char of the section's c
 glyph is checked against what the ROM tables / FON say that glyph is; disagreements are listed.
 """
 import json, os, struct, sys, glob
-D = os.environ.get('HP200LX_FONT_WORK') or os.getcwd()
-sys.path.insert(0, D)
-from render import sheet
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from fnt import find_fnts, parse
+try:
+    from render import sheet
+except ImportError:             # no Pillow: no PNG previews
+    sheet = None
 
 ROMF = sys.argv[1] if len(sys.argv) > 1 else os.environ.get('HP200LX_ROM')
 if not ROMF:
-    sys.exit('usage: kits.py ROM.BIN (the palmtop ROM dump), or set HP200LX_ROM')
+    sys.exit('usage: kits.py ROM.BIN [KEYBEZ_DIR [OUT_DIR]] (ROM.BIN: your palmtop ROM image), or set HP200LX_ROM')
+D = (sys.argv[3] if len(sys.argv) > 3 else None) or os.environ.get('HP200LX_FONT_WORK') or os.getcwd()
+KEYBEZ = (sys.argv[2] if len(sys.argv) > 2 else None) or os.environ.get('HP200LX_KEYBEZ') \
+    or os.path.join(D, 'keybez')
+os.makedirs(D, exist_ok=True)
 rom = open(ROMF, 'rb').read()
 H = 0x118260
 hw = struct.unpack_from('<5H', rom, H)
@@ -49,7 +59,7 @@ for t, cp in enumerate(TCP):
         if g >= 256: gu.setdefault(g, bytes([b]).decode(cp))
 gu[0x10C] = 'Ð'  # shared Ð/Đ glyph (cp850 D1 and cp852 D1)
 
-fon = open(os.path.join(D, 'keybez/FON.OUT'), 'rb').read()
+fon = open(os.path.join(KEYBEZ, 'FON.OUT'), 'rb').read()
 fnts = []
 for o in find_fnts(fon):
     try: fnts.append((o, parse(fon, o)))
@@ -78,7 +88,7 @@ def charmap(lines):
 
 # collect every CharMapping section actually named in a [languages] line
 kits = {}
-for path in sorted(glob.glob(os.path.join(D, 'keybez/*.KTX'))):
+for path in sorted(glob.glob(os.path.join(KEYBEZ, '*.KTX'))):
     kit = os.path.basename(path)[:-4] + '.KIT'
     secs = parse_kit(path)
     for ln in secs['languages']:
@@ -90,6 +100,19 @@ for path in sorted(glob.glob(os.path.join(D, 'keybez/*.KTX'))):
         if e['cm'] != cm:
             raise SystemExit('charmap %s differs in %s' % (key, kit))
         e['users'].append('%s %s (%s)' % (kit, lang, lname))
+
+# charmaps whose users the outputs summarize, naming one language: charmap -> language code
+SUMMARY = {'cm866': 'ur'}
+
+def users_text(key, users):
+    """(separator, text): the kits that use a charmap, ': ', "KIT lang (name); ...", or for SUMMARY ' ',
+    "the KIT <charmap> kits (incl. lang, name)"."""
+    lang = SUMMARY.get(key)
+    one = [u for u in users if u.split(' ')[1] == lang] if lang else []
+    if not one:
+        return ': ', '; '.join(users)
+    kit, rest = one[0].split(' ', 1)
+    return ' ', 'the %s %s kits (incl. %s)' % (kit, key, rest.replace(' (', ', ', 1).rstrip(')'))
 
 CODEC = {'cp437': 'cp437', 'cp850': 'cp850', 'cp860': 'cp860', 'cp865': 'cp865', 'cm852': 'cp852',
          'cm866': 'cp866', 'pcgrk': 'cp737', 'pctrk': 'cp857', 'cm862': 'cp862'}
@@ -120,7 +143,8 @@ def export(name, w, h, glyphs, source, note):
                'bit_order': 'MSB first = leftmost pixel; rows top to bottom; glyph = height*row_bytes bytes',
                'source': source, 'note': note, 'glyphs': [d.hex() for d in data]},
               open(os.path.join(D, name + '.json'), 'w'), indent=0)
-    sheet({c: glyphs[c] for c in range(256)}, os.path.join(D, name + '.png'))
+    if sheet:
+        sheet({c: glyphs[c] for c in range(256)}, os.path.join(D, name + '.png'))
 
 def glyph_uni(g):
     return fu.get(g) if g >= 512 else gu.get(g)
@@ -165,6 +189,7 @@ for t, cp in enumerate(TCP):
 for key, e in sorted(kits.items()):
     cm = e['cm']
     gidx = [cm.get(b, b) for b in range(256)]
+    users = users_text(key, e['users'])
     names = []
     for f, (w, h) in enumerate(SIZES):
         o, fd = fnts[f]
@@ -179,11 +204,11 @@ for key, e in sorted(kits.items()):
         name = 'keybez-%s-%dx%d' % (key, w, h)
         export(name, w, h, gl,
                'ROM.BIN@0x%X (font %d) + KEYBEZ.FON (expanded)@0x%X + [%s] CharMapping' % (FBASE[f], f + 1, o, key),
-               'KEYBEZ build for: %s. Glyph <512 from the ROM font block, >=512 = FON char (index-512+32)' % '; '.join(e['users']))
+               'KEYBEZ build for%s%s. Glyph <512 from the ROM font block, >=512 = FON char (index-512+32)' % users)
         names.append(name)
     patched = {'0x%02X' % b: ('FON %d' % g if g >= 512 else 'ROM %d' % g) for b, g in sorted(cm.items())}
     sd, df = build_map('keybez-' + key, gidx, CODEC[key],
-                       '[%s] CharMapping (iCodepageID %s), used by %s' % (key, e['cpid'], '; '.join(e['users'])),
+                       '[%s] CharMapping (iCodepageID %s), used by %s' % (key, e['cpid'], users[1]),
                        {'fonts': names, 'patched_bytes': patched})
     report.append(('keybez-' + key, CODEC[key], sd, df))
 
@@ -191,4 +216,4 @@ for name, cp, sd, df in report:
     print('%-16s vs %-6s differs at %d: %s | glyph mismatch: %s' % (
         name, cp, len(sd), ' '.join('%s=%s' % (d['byte'], d['palmtop']) for d in sd[:24]),
         ' '.join('%s(%s->%s)' % (d['byte'], d['char'], d['glyph_is']) for d in df)))
-for k, e in sorted(kits.items()): print(k, e['cpid'], len(e['cm']), e['users'])
+for k, e in sorted(kits.items()): print(k, e['cpid'], len(e['cm']), users_text(k, e['users'])[1])

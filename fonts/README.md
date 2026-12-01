@@ -72,9 +72,38 @@ Each font's `.json` lists its missing bytes with names (and a 9-dot font its `ni
 
 ## Other fonts
 
-- `rom-*`, `keybez-*` (and their maps `map-rom-*`, `map-keybez-*`, the codepages `hp200lx-*`): the HP 200LX palmtop's own LCD fonts, converted from a palmtop ROM image and the KEYBEZ keyboard kit by `build.py` and `kits.py`. Those two scripts document how the sets were made; to run them you need your own ROM image, the expanded KEYBEZ files and two small helper modules that are not included (see the scripts' headers).
+- `rom-*`, `keybez-*` (and their maps `map-rom-*`, `map-keybez-*`, the codepages `hp200lx-*`): the HP 200LX palmtop's own LCD fonts, converted from a palmtop ROM image and the KEYBEZ keyboard kits by `build.py` and `kits.py` (with their helpers `fnt.py` and `render.py`); see "Rebuilding the palmtop fonts" below.
 - `keyrus-*` (map `map-keyrus-866`): the KEYRUS 7.3 Cyrillic driver's built-in fonts and a user font file; each `.json` names its source.
 - `map-parawin-*`, `map-cyrwin-*`: codepage tables only (byte to character, no glyphs) of the ParaWin 2.0 and CyrWin 4.0 DOS character sets; their glyphs come from the open VGA set (`open-vga-parawin-*`, `open-vga-cyrwin-*`). The fonts the maps list under `"fonts"` are not included.
 - `msdos-*`: not included (MS-DOS's fonts are not redistributable). Make them from your own MS-DOS `EGA.CPI` (or `EGA2.CPI`, `EGA3.CPI`): `python3 fonts/cpi.py EGA.CPI` writes `msdos-cp<N>-8x<H>.json` and `.psf` into this folder, and the VGA look then uses them for their codepages (`--list` shows what a file holds).
 
 Sources and licences of all the fonts: see `NOTICE` in the repository root.
+
+## Rebuilding the palmtop fonts (`build.py`, `kits.py`)
+
+The `rom-*` and `keybez-*` fonts and maps here were made by these two scripts. To make them yourself you need files from your own HP 200LX:
+
+- **The ROM image** (`ROM.BIN`): an image of the palmtop's whole system ROM (4 MB). `build.py` reads the LCD font block at offset 0x118260 (6 codepage tables, 4 fonts of 357 glyphs: 6x8, 8x8, 10x11, 16x12) and the BIOS's mode-20h 8x8 font at 0xC2E4; the fonts' `.json` `"source"` names these offsets.
+- **The KEYBEZ kit files** from the palmtop's `D:\BIN`: `KEYBEZ.FON` (the extra Cyrillic, Greek and Hebrew glyphs, a Windows 2.0 bitmap font) and the keyboard kits `*.KIT` (`KEYBEZ.KIT`, `COUNTRY.KIT`, `LATIN.KIT`, `NORDIC.KIT`, `BELGIUM.KIT`, `ACOUNTRY.KIT`, `ALATIN.KIT`, `ANORDIC.KIT`, as many as your palmtop has). linkback itself can fetch them, e.g. `python3 -m llra -p /dev/ttyUSB0 get 'D:\BIN\KEYBEZ.FON' keybez/`.
+- **Expanding them**: these files are stored compressed (they start with the letters `Xine`); the palmtop expands them with its own `XINE.COM` (also in `D:\BIN`; KEYBEZ calls it the first time it is used, the kit's own notes say). Run it in DOS, on the palmtop or in DOSBox-X, with the compressed file and a new file name; it prints `decompressing ... into ...`:
+
+      XINE KEYBEZ.FON FON.OUT
+      XINE KEYBEZ.KIT KEYBEZ.KTX
+      XINE COUNTRY.KIT COUNTRY.KTX          (and so on for every kit: NAME.KIT -> NAME.KTX)
+
+  Put `FON.OUT` and the `*.KTX` files into one folder (KEYBEZ_DIR below). An expanded kit is plain text (`International support of the HP100LX ...`).
+- Python 3; Pillow (`python3-pil`) only for the optional PNG preview sheets (without it the scripts write no `.png`).
+
+Then, `build.py` first (the ROM fonts, the ROM maps, `keybez-cm866-*`), `kits.py` second (every kit's character set at all four sizes, and the ROM maps again with the same rule):
+
+    python3 fonts/build.py ROM.BIN KEYBEZ_DIR OUT_DIR
+    python3 fonts/kits.py ROM.BIN KEYBEZ_DIR OUT_DIR
+
+(or set `HP200LX_ROM`, `HP200LX_KEYBEZ` and `HP200LX_FONT_WORK` instead of the arguments; KEYBEZ_DIR defaults to `OUT_DIR/keybez`, OUT_DIR to the current folder). What comes out in OUT_DIR:
+
+- `rom-<w>x<h>-<codepage>.psf/.json`: the ROM's four LCD fonts with each of its six codepage tables (cp437, cp850, cp852, cp860, cp863, cp865), and `map-rom-<codepage>.json`, the byte-to-character map of each table (where it differs from the standard codepage is listed);
+- `keybez-<charmap>-<w>x<h>.psf/.json` and `map-keybez-<charmap>.json`: each kit's character set (cp437, cp850, cp860, cp865, cm852, cm862, cm866, pcgrk, pctrk) at the four sizes, glyphs from the ROM font block and `KEYBEZ.FON`;
+- `bios-mode20-8x8.psf/.json` (the BIOS's lower-half 8x8 font; not shipped here) and `rom-fontblock-index.json` (the font block's glyph numbers and their characters);
+- with Pillow, a `.png` sheet of every font; on stdout, each map's differences from its standard codepage.
+
+Copy the `.psf`, `.json` and `map-*.json` files you want into this folder. From the same ROM and kit files, the outputs equal the `rom-*`, `keybez-*`, `map-rom-*` and `map-keybez-*` files shipped here byte for byte.

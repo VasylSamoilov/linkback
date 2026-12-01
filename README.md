@@ -183,8 +183,9 @@ The screens are drawn with real bitmap fonts (`fonts/`, see [fonts/README.md](fo
 
       python3 fonts/cpi.py /path/to/EGA.CPI            (writes fonts/msdos-cp<N>-8x<H>.json and .psf)
 
-`fonts/openvga.py` rebuilds the open set from the font pack; `fonts/build.py` and `fonts/kits.py` show
-how the palmtop sets were made from a palmtop ROM image.
+`fonts/openvga.py` rebuilds the open set from the font pack; `fonts/build.py` and `fonts/kits.py` rebuild
+the palmtop sets from your own palmtop's ROM image and KEYBEZ kit files (steps in
+[fonts/README.md](fonts/README.md)).
 
 ## Protocol documents
 
