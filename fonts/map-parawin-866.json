@@ -146,7 +146,7 @@
   "0xBF": "breve ˘",
   "0xDE": "spacing grave, written U+02CB so it does not collide with ASCII 0x60"
  },
- "note2": "Windows ANSI side of ParaWin is cp1251 (VGAFIXC/VGASYSC glyphs, LANGRUS/LANGUKR case tables); its XLAT866.BIN maps only А-я and treats ANSI A0-BF as Latin-1 (Ё, Ukrainian letters do not convert)",
+ "note2": "Windows ANSI side of ParaWin is cp1251 (VGAFIXC/VGASYSC glyphs, LANGUKR and the other case tables); its XLAT866.BIN maps only А-я and treats ANSI A0-BF as Latin-1 (the Ukrainian letters Є І Ї Ґ do not convert)",
  "map": {
   "0x00": "\u0000",
   "0x01": "☺",

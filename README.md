@@ -20,14 +20,16 @@ linkback is written in Python. It is compatible with:
 On top of the protocol code there are a **headless core** with a REST API and a **web interface**
 (`llcore`), and **Tk windows** for the LapLink programs and the terminal.
 
-It does not include, and does not need, any LapLink, Total Commander, HP or Microsoft software on the
-modern side. The old machine runs its own original program.
+It does not include, and does not need, any LapLink, Total Commander or Microsoft program on the modern
+side; the old machine runs its own original program. The bitmap fonts it ships for drawing the old
+screens are listed with their origins in [NOTICE](NOTICE).
 
 ## Disclaimer
 
 linkback is an independent personal project, made for preserving and recovering data from old hardware
 and software. It is not affiliated with, endorsed by, or supported by Laplink Software, Ghisler Software,
-HP, Microsoft or any other company, and it contains none of their code. Compatibility comes from
+HP, Microsoft or any other company, and it contains none of their program code (the fonts it ships are
+described in [NOTICE](NOTICE)). Compatibility comes from
 observing how the original programs behave. LapLink, Total Commander, HP 200LX and the other product names
 are trademarks of their owners and are used here only to say what linkback is compatible with.
 
@@ -37,10 +39,19 @@ job. Keep backups of the originals, and work on copies.
 
 ## Status
 
-Tested against our own implementations of both ends, against lrzsz and C-Kermit, and against the original
-programs running in emulators (DOSBox-X, a Windows 95 guest). **Not yet tested on real hardware**: real
-serial ports and especially the parallel-cable modes (LLRA 4-BIT, Total Commander's port connection) may
-need timing changes. Reports are welcome.
+**Not yet tested on real hardware.** What has been tested:
+
+| part | tested against |
+|---|---|
+| LapLink Remote Access 2.11, serial | our own server and client; the original program in DOSBox-X (nullmodem port) |
+| LapLink Remote Access 2.11, parallel 4-BIT | our own peers and a scripted DOS-side peer on a simulated cable only |
+| LapLink 6 DOS remote-control host | our own peers; the original host in DOSBox-X |
+| LapLink for Windows 6.0b Cable link, file transfer, chat | our own peers; the original program on Windows 95 in an emulator |
+| Total Commander port connection | our own client and server and a scripted peer on a simulated cable only |
+| retroterm transfers | our own implementations, lrzsz (sz/rz/sx/rx/sb/rb) and C-Kermit, on pseudo-terminals |
+
+Real serial ports should behave like the emulated ones; the parallel-cable modes most likely need timing
+changes on real ports. Reports are welcome.
 
 ## Requirements
 
@@ -75,7 +86,7 @@ set to Wire. Then:
     python3 -m llra -p /dev/ttyUSB0 drives
     python3 -m llra -p /dev/ttyUSB0 ls 'C:\_DAT'
     python3 -m llra -p /dev/ttyUSB0 get -r 'C:\_DAT' backup/
-    python3 -m llra -p /dev/ttyUSB0 put notes.txt 'C:\_DAT'
+    python3 -m llra -p /dev/ttyUSB0 put notes.txt 'C:\_DAT\NOTES.TXT'
     python3 -m llra -p /dev/ttyUSB0 --serve E=~/palm --printer LPT1='|lp -o raw' serve
     python3 -m llra -p parport:/dev/parport0 --realtime drives        (the parallel cable)
 
@@ -134,7 +145,8 @@ other to copy them. Needs Tk.
     python3 -m retroterm /dev/ttyS0 --host ~/files --answer ring                 (host mode: callers get a menu)
     python3 -m retroterm log                                                     (the transfer log)
 
-ZMODEM downloads start by themselves; Ctrl-A opens the menu in the terminal view. `--help` lists every
+ZMODEM downloads start by themselves. In the terminal view the command prefix is Ctrl-A (as in minicom;
+`--escape` changes it): Ctrl-A then a letter runs a command, and Ctrl-A Z lists them. `--help` lists every
 option and more examples.
 
 ## The core and the web interface (`llcore`)

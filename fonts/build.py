@@ -128,9 +128,9 @@ for t, cp in enumerate(TCP):
 gl = {}
 for c in range(256):
     gl[c] = [[(rom[0xC2E4 + c * 8 + r] >> (7 - x)) & 1 for x in range(8)] for r in range(8)] if c < 128 else blank(8, 8)
-export('bios-f000c2e4-8x8', 8, 8, gl, 'ROM.BIN@0xC2E4 (128 glyphs)',
+export('bios-mode20-8x8', 8, 8, gl, 'ROM.BIN@0xC2E4 (128 glyphs)',
        note='BIOS lower-half font used in video mode 20h; glyphs 0x80-0xFF are blank here (upper half comes from INT 1Fh)')
-made.append('bios-f000c2e4-8x8')
+made.append('bios-mode20-8x8')
 
 # 3. KEYBEZ: FON glyphs + [cm866] CharMapping
 fon = open(os.path.join(OUT, 'keybez/FON.OUT'), 'rb').read()

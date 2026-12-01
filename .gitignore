@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+# fonts converted from your own MS-DOS EGA.CPI (fonts/cpi.py): not redistributable
+fonts/msdos-*
