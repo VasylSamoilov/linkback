@@ -1,0 +1,60 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright 2026 Vasyl Samoilov -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>linkback</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:,">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <strong class="brand">linkback</strong>
+  <nav class="sections" aria-label="Sections">
+    <a href="#files" data-page="files">Files</a>
+    <a href="#remote" data-page="remote">Remote control</a>
+    <a href="#chat" data-page="chat">Chat</a>
+    <a href="#server" data-page="server">LLRA server</a>
+    <a href="#terminal" data-page="terminal">Terminal</a>
+    <a href="#transfers" data-page="transfers">Transfers</a>
+    <a href="#connect" data-page="connect">Connections</a>
+    <a href="#settings" data-page="settings">Settings</a>
+  </nav>
+  <div class="grow"></div>
+  <span class="link-state" id="link-state"><span class="led" aria-hidden="true"></span><span class="text">offline</span></span>
+  <button type="button" class="icon" id="theme-btn" aria-label="Light or dark">&#9680;</button>
+  <button type="button" class="icon" id="help-btn" aria-label="Keyboard help">?</button>
+</header>
+<div class="tabs" id="tabs" role="tablist" aria-label="Sessions"></div>
+<main id="main">
+  <section class="page" id="page-login" hidden>
+    <div class="card narrow">
+      <h1>Log in to the core</h1>
+      <p>The core needs a token, also on this computer. On the machine that runs it:</p>
+      <pre>python3 -m llcore login --web</pre>
+      <p>opens a one-time link that logs this browser in. Or paste a token here
+        (<code>python3 -m llcore token create NAME</code>):</p>
+      <form id="login-form" class="row">
+        <label class="grow"><span class="sr">Token</span><input id="login-token" type="password" autocomplete="off" placeholder="llc_…"></label>
+        <button type="submit" class="primary">Log in</button>
+      </form>
+      <p class="error" id="login-error"></p>
+    </div>
+  </section>
+  <section class="page" id="page-files" hidden></section>
+  <section class="page" id="page-remote" hidden></section>
+  <section class="page" id="page-chat" hidden></section>
+  <section class="page" id="page-server" hidden></section>
+  <section class="page" id="page-terminal" hidden></section>
+  <section class="page" id="page-transfers" hidden></section>
+  <section class="page" id="page-connect" hidden></section>
+  <section class="page" id="page-settings" hidden></section>
+</main>
+<footer class="dock" id="dock" hidden></footer>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<dialog id="dialog"></dialog>
+</body>
+</html>
