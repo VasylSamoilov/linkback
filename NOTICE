@@ -1,0 +1,36 @@
+linkback - A Cable to the Past
+Copyright 2026 Vasyl Samoilov
+Licensed under the GNU General Public License, version 2 or (at your option) any later version (LICENSE).
+
+linkback ships the following third-party material under its own licences. These files are data or
+theme files next to the program, not part of it: the GPL does not cover them, and their licences do not
+cover the program.
+
+Sun Valley ttk theme (retroterm/theme/)
+  sv-ttk 2.6.0 by rdbende, https://github.com/rdbende/Sun-Valley-ttk-theme
+  MIT License, full text in retroterm/theme/LICENSE.
+
+The Ultimate Oldschool PC Font Pack (fonts/open-vga-*)
+  (c) 2016-2020 VileR, https://int10h.org/oldschool-pc-fonts/
+  Creative Commons Attribution-ShareAlike 4.0 International,
+  https://creativecommons.org/licenses/by-sa/4.0/, full text in fonts/LICENSE-oldschool-pc-font-pack.txt.
+  The open-vga-* fonts are adapted material: the pack's IBM VGA/EGA bitmap glyphs, re-encoded per
+  codepage (see fonts/README.md). They are distributed under the same licence, CC BY-SA 4.0.
+
+HP 200LX palmtop fonts (fonts/rom-*, fonts/keybez-*, fonts/map-rom-*, fonts/map-keybez-*)
+  The LCD fonts and character tables of the HP 200LX palmtop, converted from the palmtop's ROM and from
+  its KEYBEZ keyboard kit (KEYBEZ.FON, *.KIT) to the PSF2 and JSON formats used here. Each .json names
+  its source.
+
+KEYRUS fonts (fonts/keyrus-*, fonts/map-keyrus-866.json)
+  The built-in 8x8, 8x14 and 8x16 fonts of the KEYRUS 7.3 Cyrillic keyboard and screen driver for DOS,
+  and a user font file from a KEYRUS package, converted to the PSF2 and JSON formats used here. Each
+  .json names its source.
+
+Codepage maps (fonts/map-parawin-*, fonts/map-cyrwin-*)
+  Character tables (byte to Unicode character, no glyph data) describing the DOS-side character sets of
+  the ParaWin 2.0 and CyrWin 4.0 Cyrillic add-ons for Windows 3.x, used with the open VGA fonts.
+
+Product names (LapLink, Total Commander, HP 200LX, MS-DOS, Windows and others) are trademarks of their
+owners and are used only to describe compatibility. linkback is not affiliated with or endorsed by
+Laplink Software, Ghisler Software, HP or Microsoft.

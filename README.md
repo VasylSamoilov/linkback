@@ -1,0 +1,208 @@
+# linkback
+
+**A Cable to the Past.** Talk to old PCs and palmtops from a modern computer: copy files, see and type on
+their screens, and use them as terminals, over the serial and parallel cables they were made for.
+
+linkback is written in Python. It is compatible with:
+
+- **LapLink Remote Access 2.11** (the HP 200LX palmtop, DOS): browse and copy files on the palmtop, serve
+  local folders to it as drives, print from it, over the serial cable or the 4-bit parallel cable;
+- **LapLink 6**'s DOS remote-control host (LapLink for Windows 6.0 on a DOS PC): see and type on its DOS
+  screen, in a terminal or in a window with the real PC fonts;
+- **LapLink for Windows 6.0 / 6.0b** (Windows "Cable" serial port): file transfer, compressed or plain,
+  and chat;
+- **Total Commander's "Port connection"** (direct parallel cable): browse and copy files on a PC that runs
+  it, or serve folders to it;
+- serial terminals, modems, BBSes and the palmtop's own Datacomm, with **retroterm**, a terminal program
+  with XMODEM, YMODEM, ZMODEM, Kermit, SEAlink and ASCII transfers, a Kermit server, host mode, and ANSI,
+  VT52/100/220/320, Heath-19, TeleVideo, Wyse, ADM, Prestel, Minitel and Tektronix 4010 emulations.
+
+On top of the protocol code there are a **headless core** with a REST API and a **web interface**
+(`llcore`), and **Tk windows** for the LapLink programs and the terminal.
+
+It does not include, and does not need, any LapLink, Total Commander, HP or Microsoft software on the
+modern side. The old machine runs its own original program.
+
+## Disclaimer
+
+linkback is an independent personal project, made for preserving and recovering data from old hardware
+and software. It is not affiliated with, endorsed by, or supported by Laplink Software, Ghisler Software,
+HP, Microsoft or any other company, and it contains none of their code. Compatibility comes from
+observing how the original programs behave. LapLink, Total Commander, HP 200LX and the other product names
+are trademarks of their owners and are used here only to say what linkback is compatible with.
+
+It is not production-grade software: it is not meant for commercial use or for anything critical, and it
+comes with no warranty (see the GPL). If it helps you get your files off an old machine, it has done its
+job. Keep backups of the originals, and work on copies.
+
+## Status
+
+Tested against our own implementations of both ends, against lrzsz and C-Kermit, and against the original
+programs running in emulators (DOSBox-X, a Windows 95 guest). **Not yet tested on real hardware**: real
+serial ports and especially the parallel-cable modes (LLRA 4-BIT, Total Commander's port connection) may
+need timing changes. Reports are welcome.
+
+## Requirements
+
+- Python 3 (developed on 3.13), on Linux; most parts also run on Windows.
+- `pyserial` (3.x) for serial ports and pyserial URLs (`rfc2217://`, `socket://`).
+- Optional: Tk (`python3-tk`) for the windows; `ppdev` (Linux) or InpOut32 (Windows) for parallel ports;
+  `lrzsz`, `ckermit` and `node` only to run the tests that use them.
+
+Install:
+
+    git clone <this repository> linkback && cd linkback
+    python3 -m pip install --user pyserial
+
+There is nothing to build. Run the programs from the repository folder with `python3 -m <program>`.
+
+## Connecting the old machine
+
+- **Serial**: a null-modem cable (USB serial adapters work). LapLink 6's DOS host also needs RTS/CTS and
+  DTR to DCD wired, as it runs its port as a modem; linkback answers its modem commands itself.
+- **Parallel**: the classic LapLink 4-bit parallel cable, on a real parallel port (`parport:/dev/parport0`
+  on Linux, `lpt:0x378` on Windows). USB printer adapters do not work.
+- **Emulators**: every serial program also accepts `dosbox:HOST:PORT`, a DOSBox-X `nullmodem` port, so
+  you can try everything with the original programs in an emulator first.
+
+## Quick start
+
+### HP 200LX: LapLink Remote Access (`llra`)
+
+On the palmtop, run `D:\BIN\LLRAW` from the DOS prompt (wired COM1), or start the Server application
+set to Wire. Then:
+
+    python3 -m llra -p /dev/ttyUSB0 drives
+    python3 -m llra -p /dev/ttyUSB0 ls 'C:\_DAT'
+    python3 -m llra -p /dev/ttyUSB0 get -r 'C:\_DAT' backup/
+    python3 -m llra -p /dev/ttyUSB0 put notes.txt 'C:\_DAT'
+    python3 -m llra -p /dev/ttyUSB0 --serve E=~/palm --printer LPT1='|lp -o raw' serve
+    python3 -m llra -p parport:/dev/parport0 --realtime drives        (the parallel cable)
+
+`python3 -m llra help` lists the commands (`drives ls cd pwd cat get put rm mkdir rmdir mv attrib df`);
+several can be given in one call, separated by `\;`. `--codepage` sets the palmtop's character set for
+file names and text (`--codepage list`): the standard DOS codepages, and the palmtop's own sets
+`hp200lx-cp437`, `hp200lx-cm866` and the others. `--compress` offers LZS compression when the palmtop runs
+its compression module.
+
+### LapLink 6 DOS host: remote control (`ll6`)
+
+On the DOS PC: `LOADRC` with LLW.INI's COM port set up as a modem (`Type=Modem`, `Enabled=Yes`,
+`AutoAnswer=Yes`, `DOSModem=<port>`, `Baud=...`) and a `TSI.PWD` file. Then:
+
+    python3 -m ll6 -p /dev/ttyUSB0 dump                       (the screen as text)
+    python3 -m ll6 -p /dev/ttyUSB0 keys "dir{enter}" \; wait 1 \; dump
+    python3 -m ll6 -p /dev/ttyUSB0 view gui                   (the screen in a window; type into it)
+    python3 -m ll6 -p /dev/ttyUSB0 view term                  (in this terminal; "~." leaves)
+
+### LapLink for Windows: file transfer and chat (`ll6`)
+
+On the Windows PC: a COM port with `Type=Serial` ("Cable") and the port enabled. Then:
+
+    python3 -m ll6 -p /dev/ttyUSB0 peer \; vols \; ls 'C:\'
+    python3 -m ll6 -p /dev/ttyUSB0 get 'C:\AUTOEXEC.BAT' .
+    python3 -m ll6 -p /dev/ttyUSB0 put report.txt 'C:\TEMP'
+    python3 -m ll6 -p /dev/ttyUSB0 --listen 60 chat "hello"
+
+### Total Commander: port connection (`tcport`)
+
+In Total Commander: Net > Port connection, LPT, Server (or Client). Then:
+
+    python3 -m tcport -p parport:/dev/parport0 --codepage cp1252 drives
+    python3 -m tcport -p parport:/dev/parport0 --codepage cp1252 get 'C:\DATA\REPORT.TXT' .
+    python3 -m tcport -p parport:/dev/parport0 serve D=~/share      (we are the server)
+
+`python3 -m tcport -p PORT help` lists the commands. TC 6.58 names files in the PC's Windows ANSI
+codepage (`--codepage cp1252`, `cp1251` ...); TC 11.x on NT also offers UTF-8.
+
+### The LapLink window (`laplink`)
+
+    python3 -m laplink
+    python3 -m laplink --kind llra -p /dev/ttyUSB0 --codepage hp200lx-cp437
+
+Two panes, this computer and the peer (any of the four kinds above); drag files from one pane to the
+other to copy them. Needs Tk.
+
+### The terminal (`retroterm`)
+
+    python3 -m retroterm /dev/ttyUSB0 --baud 19200 --codepage hp200lx-cp437     (the palmtop's Datacomm)
+    python3 -m retroterm telnet:bbs.example.org:23 --view gui                    (a Telnet BBS, VGA look)
+    python3 -m retroterm /dev/ttyS0 --baud 2400 --dial 5550123                   (a modem)
+    python3 -m retroterm /dev/ttyUSB0 --view gui --look lcd                      (the palmtop's LCD look)
+    python3 -m retroterm /dev/ttyS0 --send a.txt b.txt --protocol zmodem         (one-shot, no screen)
+    python3 -m retroterm /dev/ttyS0 --server ~/palmtop                           (a Kermit server)
+    python3 -m retroterm /dev/ttyS0 --host ~/files --answer ring                 (host mode: callers get a menu)
+    python3 -m retroterm log                                                     (the transfer log)
+
+ZMODEM downloads start by themselves; Ctrl-A opens the menu in the terminal view. `--help` lists every
+option and more examples.
+
+## The core and the web interface (`llcore`)
+
+    python3 -m llcore serve                   (http://127.0.0.1:7471)
+    python3 -m llcore login --web             (prints and opens a one-time login link)
+
+The core runs every session (LapLink peers of all kinds and retroterm lines) as tasks and keeps their
+state and events; the web interface and the CLI only show and control them. The web interface has a
+two-pane file view, the remote screens drawn with the real PC fonts, the terminal, connections, the
+transfer log and settings.
+
+Access is by token only, also on localhost. At its first start the core writes an owner token to its
+state folder (`~/.local/state/linkback/core/owner-token`, readable by you only). `login --web` turns it
+into a one-time link for a browser (valid 2 minutes, one use); the browser then keeps its own token in a
+cookie. `python3 -m llcore token create NAME --expires 30d` makes a token for another machine or a script,
+`token list` and `token revoke NAME` manage them. The core listens on 127.0.0.1 unless you pass
+`--bind`. See [llcore/API.md](llcore/API.md) for the REST API and the websocket stream.
+
+## Fonts
+
+The screens are drawn with real bitmap fonts (`fonts/`, see [fonts/README.md](fonts/README.md)):
+
+- **Open VGA set** (`open-vga-*`): the IBM VGA/EGA text-mode fonts, re-encoded for every supported
+  codepage, from [The Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/) by VileR,
+  licensed under CC BY-SA 4.0 (`fonts/LICENSE-oldschool-pc-font-pack.txt`). This is the default VGA look.
+- **HP 200LX fonts** (`rom-*`, `keybez-*`): the palmtop's own LCD fonts in its four sizes and the code
+  pages of its ROM and its KEYBEZ keyboard kits, for the LCD look.
+- **KEYRUS fonts** (`keyrus-*`): the fonts of the KEYRUS Cyrillic keyboard driver for DOS.
+- **MS-DOS fonts** are not included, as they are not redistributable. If you have MS-DOS, convert its
+  `EGA.CPI` and they are used instead of the open set for their codepages:
+
+      python3 fonts/cpi.py /path/to/EGA.CPI            (writes fonts/msdos-cp<N>-8x<H>.json and .psf)
+
+`fonts/openvga.py` rebuilds the open set from the font pack; `fonts/build.py` and `fonts/kits.py` show
+how the palmtop sets were made from a palmtop ROM image.
+
+## Protocol documents
+
+The protocols linkback speaks are described in [docs/protocols/](docs/protocols/README.md): LapLink
+Remote Access 2.11 (serial and parallel), LapLink 6's link, session and remote-control layers, LapLink
+for Windows' Cable link, file transfer, chat and compression, and Total Commander's port connection.
+
+## Tests
+
+    python3 -W ignore -m unittest discover -s tests
+
+The tests need no hardware: the protocols run against our own peers over socket pairs, pseudo-terminals
+and a simulated parallel cable, and against lrzsz, C-Kermit and node when they are installed (those tests
+are skipped otherwise). A full run takes several minutes.
+
+## Layout
+
+| folder | what |
+|---|---|
+| `llra/` | LapLink Remote Access 2.11 client and server, serial and parallel; codepages |
+| `ll6/` | LapLink 6 DOS remote control; LapLink for Windows Cable link, file transfer, chat |
+| `tcport/` | Total Commander's port connection, client and server |
+| `laplink/` | the two-pane LapLink window and its session logic |
+| `retroterm/` | the terminal, its emulations and file transfer protocols |
+| `dosscreen/` | screen model and VGA / LCD renderers |
+| `llcore/` | the headless core, REST API, websocket and web interface |
+| `fonts/` | bitmap fonts, codepage maps and the font converters |
+| `docs/protocols/` | protocol documents |
+| `tests/` | the test suite |
+
+## Licence
+
+linkback is free software under the GNU General Public License, version 2 or (at your option) any later
+version ([LICENSE](LICENSE)). The fonts and the window theme have their own licences; see
+[NOTICE](NOTICE).
