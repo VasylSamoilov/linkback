@@ -9,6 +9,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from dosscreen.vga import LOOKS
 from llra.codepage import Codepage
 from retroterm.tkforms import ERROR_FG, Form, Table, text_box
 
@@ -361,9 +362,12 @@ class ScreenView:
         fs = app.fs
         self.fs = fs
         scale = 2 if app.root.winfo_screenheight() >= 1200 else 1        # Ctrl+plus / Ctrl+minus change it
+        look = app.config.get("screen_look", "vga")
+        if look not in LOOKS:
+            look = "vga"
         self.win = ScreenWindow(fs.screen, Codepage(app.params.codepage), scale=scale, master=app.root,
                                 title="%s — LapLink 6 remote control" % fs.peer, on_key=fs.send_key,
-                                background="#3a3a3a", status_bar=False)
+                                background="#3a3a3a", status_bar=False, look=look)
         top = self.win.root
         top.protocol("WM_DELETE_WINDOW", self.close)
         self.win.label.pack_configure(expand=True)
@@ -377,9 +381,22 @@ class ScreenView:
         self.status.pack(side="right")
         ttk.Button(bar, text="Repaint", takefocus=0, command=lambda: self.app.worker.submit(
             lambda fs: fs.repaint())).pack(side="right", padx=(0, 10))
+        # the PC look (dosscreen.vga.LOOKS), remembered for the next window
+        self.look = tk.StringVar(value=LOOKS[look])
+        pick = ttk.Combobox(bar, textvariable=self.look, values=list(LOOKS.values()), state="readonly",
+                            width=max(len(x) for x in LOOKS.values()), takefocus=0)
+        pick.pack(side="right", padx=(0, 10))
+        pick.bind("<<ComboboxSelected>>", lambda e: self.set_look(
+            next(k for k, v in LOOKS.items() if v == self.look.get())))
+        ttk.Label(bar, text="Look:").pack(side="right", padx=(0, 4))
         self.win.label.bind("<Button-1>", lambda e: top.focus_set())
         top.focus_set()
         self._tick()
+
+    def set_look(self, look):
+        self.win.set_look(look)
+        self.app.config.set("screen_look", look)
+        self.win.root.focus_set()
 
     def key(self, ch, scan, ext, shift):
         self.fs.send_key(ch, scan, True, ext, shift)

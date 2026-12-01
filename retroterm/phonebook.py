@@ -10,7 +10,8 @@ TARGET is a phone number (dialled with the modem commands on the serial port) or
 (telnet:host:port, /dev/ttyUSB0, dosbox:..., exec:...). Options: emulation, codepage, baud, framing,
 flow (none rtscts dsrdtr xonxoff rtscts+xonxoff dsrdtr+xonxoff; XON/XOFF on a non-serial line done in
 software), parity (none even odd mark space; on a non-serial line done in software), backspace (bs or del),
-prefix (the dial command, ATDT by default), and the transfer defaults for the device: transfer
+prefix (the dial command, ATDT by default), look (vga, vga-cp, ega or lcd: the GUI's and the web
+Terminal's look for this device), and the transfer defaults for the device: transfer
 (binary, text or auto: preselected in the upload / download dialogs and used by auto-start),
 apply_mode (yes/no: set received Unix mode bits, default no), mtime (yes/no: set received dates,
 default yes). Example:

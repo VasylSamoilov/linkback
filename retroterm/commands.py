@@ -90,13 +90,16 @@ class Commands:
         self.dial(entry)
 
     def apply_entry(self, o):
-        """A phonebook entry's terminal options: backspace, emulation, codepage, transfer defaults."""
+        """A phonebook entry's terminal options: backspace, emulation, codepage, look (a view that has
+        looks: set_look), transfer defaults."""
         if o.get("backspace") in ("bs", "del"):
             self.term.backspace = o["backspace"]
         if "emulation" in o:
             self.term.set_emulation(o["emulation"])
         if "codepage" in o:
             self.codepage_changed(self.term.set_codepage(o["codepage"]))
+        if o.get("look") and hasattr(self, "set_look"):
+            self.set_look(o["look"])
         apply_entry_transfer_options(self.term, o)
 
     def dial(self, entry):

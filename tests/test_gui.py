@@ -11,6 +11,23 @@ from retroterm import phonebook
 from retroterm.gui import entry_fields, fields_entry
 
 
+class EntryLook(unittest.TestCase):
+    def test_entry_look_reaches_the_view(self):
+        """A phonebook entry's look= goes to a view that has looks (the GUI's set_look); one without (the
+        term view) ignores it; the GUI's names are the looks dosscreen draws and the LCD."""
+        from unittest import mock
+
+        from dosscreen.vga import LOOKS as PC
+        from retroterm.commands import Commands
+        from retroterm.gui import LOOKS
+        view = mock.Mock(spec=["term", "set_look", "codepage_changed"])
+        Commands.apply_entry(view, {"look": "ega"})
+        view.set_look.assert_called_once_with("ega")
+        plain = mock.Mock(spec=["term", "codepage_changed"])
+        Commands.apply_entry(plain, {"look": "ega"})
+        self.assertEqual(dict(LOOKS), dict(PC, lcd="HP 200LX LCD"))
+
+
 class PhonebookForm(unittest.TestCase):
     def test_save_keeps_comments(self):
         with tempfile.TemporaryDirectory() as d:

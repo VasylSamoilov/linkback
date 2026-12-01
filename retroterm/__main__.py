@@ -76,9 +76,11 @@ def main(argv=None):
     view = ap.add_argument_group("view")
     view.add_argument("--view", default="term", choices=["term", "gui"],
                       help="term = an 80x25 true-colour frame inside this terminal; gui = a Tk window")
-    view.add_argument("--look", default="vga", choices=["vga", "lcd"],
-                      help="gui: vga = PC fonts per codepage on a VGA screen; lcd = the HP 200LX LCD with its "
-                           "own fonts")
+    view.add_argument("--look", default="vga", choices=["vga", "vga-cp", "ega", "lcd"],
+                      help="gui: vga = the bare VGA (IBM's 9-dot fonts in 9-dot cells, 720x400); vga-cp = a VGA "
+                           "after DOS loaded a codepage font (8-dot glyphs, the MS-DOS font where this copy has "
+                           "it, in 9-dot cells); ega = 8-dot glyphs in 8x14 cells (640x350); lcd = the HP 200LX "
+                           "LCD with its own fonts")
     view.add_argument("--scale", type=int, default=2, help="gui: integer pixel scale (Ctrl+plus/minus)")
     view.add_argument("--theme", default="auto", choices=["auto", "light", "dark"],
                       help="gui: the window's light or dark theme; auto follows the desktop where it can be read")

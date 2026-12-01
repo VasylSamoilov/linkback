@@ -13,7 +13,7 @@ RTS/CTS and DTR->DCD. This program answers the host's modem commands itself.
 Commands (several separated by ";"): dump (screen as text), keys TEXT (type; \r \n \t \e \b \\ \xNN, and
 {enter} {esc} {f1}..{f12} {up} {down} {left} {right} {home} {end} {pgup} {pgdn} {ins} {del} {tab}
 {backspace}; {{ for a brace), wait SECONDS, info.
-view [gui|term]: show the remote screen VGA-exact (real PC fonts for --codepage, VGA palette, blink, 4:3)
+view [gui|term]: show the remote screen pixel-exact (real PC fonts for --codepage in --look, blink, 4:3)
 in a window or in this terminal, and send what you type; "~." at the start of a line leaves the term view.
 
 A LapLink for Windows host on a Cable (Type=Serial) COM port: file transfer and chat (ll6/wincmd.py):
@@ -85,7 +85,7 @@ def view(a, args):
         if kind == "gui":
             from dosscreen.tkview import ScreenWindow
             w = ScreenWindow(screen, cp, scale=a.scale, title=f"DOS screen via LapLink 6 ({a.port})",
-                             status=status, on_key=lambda *k: c.send_key(*k))
+                             status=status, on_key=lambda *k: c.send_key(*k), look=a.look)
             w.run()
         else:
             import os
@@ -145,6 +145,10 @@ def main(argv=None):
     ap.add_argument("--codepage", default="cp437",
                     help="the host's codepage (cp437, cp866, keyrus-866 ...; see python3 -m llra --codepage list)")
     ap.add_argument("--scale", type=int, default=2, help="view gui: integer pixel scale (the picture is kept 4:3)")
+    ap.add_argument("--look", default="vga", choices=["vga", "vga-cp", "ega"],
+                    help="view gui: vga = the bare VGA (IBM's 9-dot fonts, 720x400); vga-cp = a VGA after DOS "
+                         "loaded a codepage font (8-dot glyphs in 9-dot cells, the MS-DOS font where this copy "
+                         "has it); ega = 8-dot glyphs in 8x14 cells (640x350)")
     ap.add_argument("--settle", type=float, default=1.5, help="seconds without updates that count as settled")
     ap.add_argument("--timeout", type=float, default=60, help="seconds to wait for the host")
     ap.add_argument("--listen", type=float, default=0, help="chat: seconds to print the peer's lines")

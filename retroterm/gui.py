@@ -50,6 +50,8 @@ BAUDS = ("300", "1200", "2400", "4800", "9600", "19200", "38400", "57600", "1152
 MODE_TEXT = {"binary": "Binary (byte-exact)", "text": "Text (line ends and codepage converted)",
              "auto": "Auto (text where the sender marks it)"}
 LINES = (("rts", "RTS"), ("dtr", "DTR"), ("cts", "CTS"), ("dsr", "DSR"), ("cd", "DCD"), ("ri", "RI"))
+# the looks (dosscreen.vga.LOOKS and the palmtop's LCD), as the menus, Settings and the status bar name them
+LOOKS = (("vga", "VGA"), ("vga-cp", "VGA + DOS codepage"), ("ega", "EGA"), ("lcd", "HP 200LX LCD"))
 
 
 def status_texts(info, flow_state, online=True):
@@ -166,7 +168,7 @@ class GuiUI(Commands):
             from dosscreen.lcd import DEFAULT_COLOURS, Rasterizer
             return Rasterizer(self.term.s, cp, self.lcd_mode, scale, colours=self.lcd_colours or DEFAULT_COLOURS)
         from dosscreen.vga import Raster
-        return Raster(self.term.s, cp, "4:3", scale)
+        return Raster(self.term.s, cp, "4:3", scale, self.look)
 
     def _set(self, w, **kw):
         """configure() only what changed (the status bar is refreshed ten times a second)."""
@@ -207,10 +209,9 @@ class GuiUI(Commands):
             emus.add_radiobutton(label=name, value=name, variable=self.emu_var,
                                  command=lambda n=name: self._do(self.term.set_emulation, n))
         looks = tk.Menu(bar, tearoff=0)
-        looks.add_radiobutton(label="VGA monitor", value="vga", variable=self.look_var,
-                              command=lambda: self.set_look("vga"))
-        looks.add_radiobutton(label="HP 200LX LCD", value="lcd", variable=self.look_var,
-                              command=lambda: self.set_look("lcd"))
+        for name, label in LOOKS:
+            looks.add_radiobutton(label=label, value=name, variable=self.look_var,
+                                  command=lambda n=name: self._do(self.set_look, n))
         spec = {
             "File": [("Capture to file…", "l", None, "capture"), ("Transfer log…", "f", None), None,
                      ("Settings…", self.settings, idle), None, ("Exit", "x")],
@@ -251,7 +252,7 @@ class GuiUI(Commands):
             style_menu(m)
         for m in (emus, looks):
             style_menu(m)
-        self.emu_menu = emus
+        self.emu_menu, self.look_menu = emus, looks
 
     def toggle_panel(self):
         if self.panel_on and self.term.busy is None:
@@ -296,6 +297,9 @@ class GuiUI(Commands):
         self.st_emu = item(lambda: self.emu_menu.tk_popup(self.st_emu.winfo_rootx(), self.st_emu.winfo_rooty()
                                                           - self.emu_menu.winfo_reqheight()))
         self.st_cp = item(lambda: self.command("k"))
+        self.st_look = item(lambda: self.look_menu.tk_popup(self.st_look.winfo_rootx(), self.st_look.winfo_rooty()
+                                                            - self.look_menu.winfo_reqheight()))
+        self.st_look.configure(width=max(len(label) for _, label in LOOKS))     # the bar stays put on a switch
         lights = ttk.Frame(sb)
         lights.pack(side="right", before=self.st_conn)       # packed first: always shown whole
         self.lights = {}
@@ -481,6 +485,7 @@ class GuiUI(Commands):
         emu = t.emu.label + ("52" if getattr(t.emu, "vt_level", 0) and t.emu.vt52 and t.emu.label != "vt52" else "")
         self._set(self.st_emu, text=emu.upper())
         self._set(self.st_cp, text=t.cp.name)
+        self._set(self.st_look, text=dict(LOOKS).get(self.look, self.look))
         flags = [f for f, on in (("CAPTURE", t.capture), ("ECHO", t.local_echo), ("DOORWAY", t.doorway),
                                  ("iCE", t.ice), ("XFER " + t.transfer_mode.upper(), t.transfer_mode != "binary"))
                  if on]
@@ -968,8 +973,7 @@ class GuiUI(Commands):
         f.add("emulation", "Emulation", "combo", value=t.emu.label, values=list(emulation.NAMES))
         f.add("codepage", "Codepage", "edit", value=t.cp.name,
               values=[n for g in list_codepages().values() for n in g])
-        f.add("look", "Look", "radio", value=self.look, side="left",
-              values=[("vga", "VGA monitor"), ("lcd", "HP 200LX LCD")])
+        f.add("look", "Look", "radio", value=self.look, side="left", values=list(LOOKS))
         f.add("lcd_mode", "LCD mode", "combo", value=self.lcd_mode, values=("80x25", "64x18", "40x16"))
         f.add("scale", "Scale", "spin", value=self.win.ras.scale, lo=1, hi=6)
         f.add("ice", "iCE colours (bright backgrounds instead of blink)", "check", value=t.ice)
@@ -1023,6 +1027,8 @@ class GuiUI(Commands):
         self.set_look(v["look"], scale=int(v["scale"]))
 
     def set_look(self, look, scale=None):
+        if look not in dict(LOOKS):
+            raise ValueError("look: one of " + ", ".join(dict(LOOKS)))
         w = self.win
         self.look = look
         self.look_var.set(look)

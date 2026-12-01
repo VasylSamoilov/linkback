@@ -105,6 +105,7 @@ On the DOS PC: `LOADRC` with LLW.INI's COM port set up as a modem (`Type=Modem`,
     python3 -m ll6 -p /dev/ttyUSB0 keys "dir{enter}" \; wait 1 \; dump
     python3 -m ll6 -p /dev/ttyUSB0 view gui                   (the screen in a window; type into it)
     python3 -m ll6 -p /dev/ttyUSB0 view term                  (in this terminal; "~." leaves)
+    python3 -m ll6 -p /dev/ttyUSB0 --look ega view gui        (in one of the PC looks, see below)
 
 ### LapLink for Windows: file transfer and chat (`ll6`)
 
@@ -132,7 +133,8 @@ codepage (`--codepage cp1252`, `cp1251` ...); TC 11.x on NT also offers UTF-8.
     python3 -m linkback --kind llra -p /dev/ttyUSB0 --codepage hp200lx-cp437
 
 Two panes, this computer and the peer (any of the four kinds above); drag files from one pane to the
-other to copy them. Needs Tk.
+other to copy them. LapLink 6's remote screen opens in a window of its own, with a Look picker (VGA,
+VGA + DOS codepage or EGA) on its key bar that is remembered for the next time. Needs Tk.
 
 ### The terminal (`retroterm`)
 
@@ -149,6 +151,18 @@ ZMODEM downloads start by themselves. In the terminal view the command prefix is
 `--escape` changes it): Ctrl-A then a letter runs a command, and Ctrl-A Z lists them. `--help` lists every
 option and more examples.
 
+`--view gui` draws the screen pixel for pixel in one of three PC looks or the palmtop's LCD (`--look`, or
+View > Look, Settings, the look in the status bar, and a phonebook entry's `look=`):
+
+- `vga` ("VGA", the default): the bare VGA, its ROM shapes: the open set's 9-dot fonts in 9-dot cells,
+  720x400 for 25 rows;
+- `vga-cp` ("VGA + DOS codepage"): what a VGA shows after DOS loads a codepage font: 8-dot glyphs (the
+  MS-DOS font where you converted one, else the open set's 8-dot font) in 9-dot cells, the 9th column by
+  the VGA's rule (C0h-DFh repeat the 8th, so line drawing joins; else blank);
+- `ega` ("EGA"): the same 8-dot glyphs in 8-dot cells, 8x14 for 25 rows (640x350), 8x8 for 43; the
+  cursor keeps its distance from the cell's bottom; mode 7 as an EGA on a monochrome monitor (9x14);
+- `lcd`: the HP 200LX LCD with the palmtop's own fonts (`--lcd-mode 80x25|64x18|40x16`).
+
 ## The core and the web interface (`llcore`)
 
     python3 -m llcore serve                   (http://127.0.0.1:7471)
@@ -156,8 +170,9 @@ option and more examples.
 
 The core runs every session (LapLink peers of all kinds and retroterm lines) as tasks and keeps their
 state and events; the web interface and the CLI only show and control them. The web interface has a
-two-pane file view, the remote screens drawn with the real PC fonts, the terminal, connections, the
-transfer log and settings.
+two-pane file view, the remote screens drawn with the real PC fonts (a Look selector on Remote control and
+Terminal: VGA, VGA + DOS codepage, EGA, and the palmtop's LCD for the terminal; the look is the session's,
+so every page shows the one picked last), the terminal, connections, the transfer log and settings.
 
 Access is by token only, also on localhost. At its first start the core writes an owner token to its
 state folder (`~/.local/state/linkback/core/owner-token`, readable by you only). `login --web` turns it
@@ -172,14 +187,14 @@ The screens are drawn with real bitmap fonts (`fonts/`, see [fonts/README.md](fo
 
 - **Open VGA set** (`open-vga-*`): the IBM VGA/EGA text-mode fonts, re-encoded for every supported
   codepage, from [The Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/) by VileR,
-  licensed under CC BY-SA 4.0 (`fonts/LICENSE-oldschool-pc-font-pack.txt`). This is the default VGA look,
+  licensed under CC BY-SA 4.0 (`fonts/LICENSE-oldschool-pc-font-pack.txt`). The VGA look always uses it,
   in 9-dot cells: the 9-dot fonts give IBM's 9-dot letter forms (M W m w Ж Ш ...), as a real VGA shows
-  them in its 9-dot text modes.
+  them in its 9-dot text modes. The VGA + DOS codepage and EGA looks use its 8-dot fonts.
 - **HP 200LX fonts** (`rom-*`, `keybez-*`): the palmtop's own LCD fonts in its four sizes and the code
   pages of its ROM and its KEYBEZ keyboard kits, for the LCD look.
 - **KEYRUS fonts** (`keyrus-*`): the fonts of the KEYRUS Cyrillic keyboard driver for DOS.
 - **MS-DOS fonts** are not included, as they are not redistributable. If you have MS-DOS, convert its
-  `EGA.CPI` and they are used instead of the open set for their codepages:
+  `EGA.CPI` and the VGA + DOS codepage and EGA looks use them instead of the open set for their codepages:
 
       python3 fonts/cpi.py /path/to/EGA.CPI            (writes fonts/msdos-cp<N>-8x<H>.json and .psf)
 
@@ -210,7 +225,7 @@ are skipped otherwise). A full run takes several minutes.
 | `tcport/` | Total Commander's port connection, client and server |
 | `linkback/` | the two-pane window and its session logic |
 | `retroterm/` | the terminal, its emulations and file transfer protocols |
-| `dosscreen/` | screen model and VGA / LCD renderers |
+| `dosscreen/` | screen model and PC (VGA, VGA + DOS codepage, EGA) / LCD renderers |
 | `llcore/` | the headless core, REST API, websocket and web interface |
 | `fonts/` | bitmap fonts, codepage maps and the font converters |
 | `docs/protocols/` | protocol documents |
