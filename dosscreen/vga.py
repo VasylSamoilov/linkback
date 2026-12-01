@@ -4,8 +4,9 @@
 fonts per codepage where this copy has them, KEYRUS, the open IBM VGA set open-vga-* per codepage, and the
 others by Unicode).
 
-Text: 9-dot cells; for bytes C0h-DFh the 9th column repeats the 8th (line drawing joins), else it is
-background. Attribute: low nibble foreground, bits 4-6 background, bit 7 blink (or a bright background
+Text: 9-dot cells with the glyphs of FontSet(cp, h, 9): a 9-dot font (open-vga-<codepage>-9x<h>, the IBM VGA's
+9-dot forms) brings its own 9th column; an 8-dot font gets the VGA's: for bytes C0h-DFh the 9th column repeats
+the 8th (line drawing joins), else it is background. Attribute: low nibble foreground, bits 4-6 background, bit 7 blink (or a bright background
 when blinking is off). Mode 7 follows MDA rules: 70h inverse, x1h underline, bit 3 intensity, 00h/08h/80h/88h
 hidden. Blinking: cursor every 8 frames, characters every 16 frames at 70 Hz (about 4.4 and 2.2 Hz).
 Display shape 4:3 with integer factors per axis (Raster.factors).
@@ -46,27 +47,38 @@ class FontSet:
     font when this copy has it, a map's own font, else the open VGA set: open-vga-<codepage>), else each
     character from any font of that height by its Unicode value (KEYRUS first), else a look-alike, else '?'.
     Bytes the open set lists as missing (its font has no glyph for that character) take the same by-Unicode
-    path; self.missing lists them."""
+    path; self.missing lists them.
 
-    def __init__(self, cp, height):
-        self.height = height
-        own = None
-        for cand in (f"msdos-{cp.name}-8x{height}", f"{cp.name}-8x{height}", f"keyrus-866-8x{height}"
-                     if cp.name in ("keyrus-866",) else None, f"open-vga-{cp.name}-8x{height}"):
-            if cand and os.path.isfile(os.path.join(FONT_DIR, cand + ".json")):
-                own = Font(cand)
+    dots 9 (the VGA's 9-dot text cells): every glyph 9 wide. Each source's 9-dot font comes before its 8-dot
+    one (open-vga-<codepage>-9x<h>, IBM's 9-dot forms, with its own 9th column); an 8-dot glyph gets the VGA's
+    9th column (C0h-DFh repeat column 8, else blank), once, here. The MS-DOS fonts have only 8-dot forms (as
+    MS-DOS loads them into the VGA), so where this copy has them they still win. dots 8: 8 wide, as before."""
+
+    def __init__(self, cp, height, dots=8):
+        self.height, self.dots = height, dots
+        own = stem = None
+        widths = (9, 8) if dots == 9 else (8,)
+        for s in (f"msdos-{cp.name}", cp.name, "keyrus-866" if cp.name in ("keyrus-866",) else None,
+                  f"open-vga-{cp.name}"):
+            cand = next((f"{s}-{w}x{height}" for w in widths if s
+                         and os.path.isfile(os.path.join(FONT_DIR, f"{s}-{w}x{height}.json"))), None)
+            if cand:
+                own, stem = Font(cand), s
                 break
         self.missing = sorted(own.missing) if own is not None else []
-        # the by-Unicode table (every font of this height) only when some byte needs it
-        by_char = glyphs_by_char(f"8x{height}", own.name if own else "") if own is None or own.missing else {}
+        # the by-Unicode table (every 8-dot font of this height) only when some byte needs it
+        by_char = glyphs_by_char(f"8x{height}", f"{stem}-8x{height}" if own else "") \
+            if own is None or own.missing else {}
         q = by_char.get("?")
         self.glyphs = []
         for b in range(256):
             if own is not None and b not in own.missing:
-                self.glyphs.append(own.glyphs[b])
-                continue
-            ch = cp.screen[b]
-            g = by_char.get(ch) or by_char.get(LOOKALIKE.get(ch, "")) or q
+                g = own.glyphs[b]
+            else:
+                ch = cp.screen[b]
+                g = by_char.get(ch) or by_char.get(LOOKALIKE.get(ch, "")) or q
+            if dots == 9 and len(g[0]) == 8:
+                g = [list(r) + [r[7] if 0xC0 <= b <= 0xDF else 0] for r in g]
             self.glyphs.append(g)
         self.source = own.name if own else "by Unicode"
 
@@ -103,7 +115,7 @@ class Raster:
     def font(self, height):
         f = self.fonts.get(height)
         if f is None:
-            f = self.fonts[height] = FontSet(self.cp, height)
+            f = self.fonts[height] = FontSet(self.cp, height, 9)
         return f
 
     # ---- geometry
@@ -174,11 +186,10 @@ class Raster:
         for r in range(h):
             if dh:                           # double height: this half of the glyph, each row twice
                 r0 = (r // 2) + (h // 2 if dh == 2 else 0)
-                g = glyph[r0] if r0 < len(glyph) else [0] * 8
+                g = glyph[r0] if r0 < len(glyph) else [0] * 9
             else:
-                g = glyph[r] if r < len(glyph) else [0] * 8
-            ninth = g[7] if 0xC0 <= ch <= 0xDF else 0
-            px = list(g[:8]) + [ninth]
+                g = glyph[r] if r < len(glyph) else [0] * 9
+            px = list(g[:9])                 # 9 wide: FontSet(dots=9) gives the 9th column
             if mosaic & 0x80:
                 px = mosaic_row(mosaic, r if not dh else (r // 2) + (h // 2 if dh == 2 else 0), h)
             if underline and r == h - 1:

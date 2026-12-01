@@ -161,8 +161,10 @@ export function render(u32, look, m, f, opts = {}) {
         if (mosaic & 0x80) px = mosaicRow(mosaic, gy, h);
         else {
           px = line;
-          for (let x = 0; x < 8; x++) px[x] = gy < f.h ? bits[gy * 8 + x] : 0;
-          px[8] = ch >= 0xc0 && ch <= 0xdf ? px[7] : 0;
+          // the served table is 9 wide (the 9th column already as vga.FontSet gives it); an 8-wide one gets the
+          // VGA's 9th column here (C0h-DFh repeat the 8th)
+          for (let x = 0; x < 9; x++) px[x] = gy < f.h && x < f.w ? bits[gy * f.w + x] : 0;
+          if (f.w === 8) px[8] = ch >= 0xc0 && ch <= 0xdf ? px[7] : 0;
         }
         const ul = underline && y === h - 1, curRow = cur && y >= a && y <= b;
         const row = (r * h + y) * g.w + c * g.cw;

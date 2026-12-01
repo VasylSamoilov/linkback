@@ -469,8 +469,9 @@ class Terminal(CoreCase):
 class Fonts(CoreCase):
     def test_font_tables(self):
         f = self.c.get("/api/font", cp="cp437", h=16)
-        self.assertEqual((f["w"], f["h"], len(f["glyphs"])), (8, 16, 256))
-        self.assertEqual(f["glyphs"][65], "000010386cc6c6fec6c6c6c600000000")      # A
+        self.assertEqual((f["w"], f["h"], f["rb"], len(f["glyphs"])), (9, 16, 2, 256))     # 9-dot cells
+        self.assertEqual(f["glyphs"][65], "00000000100038006c00c600c600fe00c600c600c600c6000000000000000000")  # A
+        self.assertEqual(f["glyphs"][0xC4][28:32], "ff80")       # ─ joins: the 9th column repeats the 8th
         f = self.c.get("/api/font", look="lcd", cp="hp200lx-cm866", mode="64x18")
         self.assertEqual((f["w"], f["h"]), (10, 11))
 

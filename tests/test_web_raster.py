@@ -4,7 +4,8 @@
 (/api/font) against dosscreen.lcd.Rasterizer per mode, and, with node, llcore/web/raster.js's pixels for the
 same screens (the core's screen stream as the page gets it) against dosscreen's own frames: the LCD in
 80x25, 64x18 (its window following the cursor), 40x16 and 40x25, the VGA look in 80x25, 40x25 videotex with
-mosaics and double height, mode 7, 50 rows, CGA and Tek graphics, blink and cursor phases."""
+mosaics and double height, mode 7, 50 rows, CGA and Tek graphics, blink and cursor phases, and the open 9-dot
+fonts (koi8-u, cp1125) at every cell height."""
 import base64
 import json
 import os
@@ -176,6 +177,20 @@ class Pixels(unittest.TestCase):
         s.pixels[:] = bytes((i // 7) % 16 for i in range(len(s.pixels)))
         items.append(("tek", s, "vga", "cp437", None, True, True, frame_vga(s, page, True, True),
                       vga.Raster(s, page).factors()))
+        self.check(items)
+
+    def test_vga_nine_dot_fonts(self):
+        """Codepages drawn from the open 9-dot fonts on every copy (no MS-DOS font for them): every byte (letters
+        at C0h-DFh, line drawing at 80h-BFh in KOI8-U) at 16, 14 and 8 lines, 40 columns and mode 7; cp1251 too
+        (an MS-DOS 8-dot font where this copy has one)."""
+        items = []
+        for cp in ("koi8-u", "cp1125", "cp1251"):
+            page = Codepage(cp)
+            for cols, rows, mode in ((80, 25, 3), (80, 28, 3), (80, 50, 3), (40, 25, 1), (80, 25, 7)):
+                s = text_screen(cols, rows, mode)
+                s.set_cursor(4, 6)
+                items.append(("vga %s %dx%d mode %d" % (cp, cols, rows, mode), s, "vga", cp, None, True, True,
+                              frame_vga(s, page, True, True), None))
         self.check(items)
 
 

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
-"""The open VGA font set (fonts/open-vga-<codepage>-8x<h>, built by fonts/openvga.py from VileR's Oldschool PC
-Font Pack): one font per codepage and size, its encoding the codepage's own (llra.codepage screen glyphs),
-every glyph the font lacks listed as missing and nothing else blank; the renderers use it where this copy has
-no MS-DOS font."""
+"""The open VGA font set (fonts/open-vga-<codepage>-8x<h> and -9x<h>, built by fonts/openvga.py from VileR's
+Oldschool PC Font Pack): one font per codepage and size, its encoding the codepage's own (llra.codepage screen
+glyphs), every glyph the font lacks listed as missing and nothing else blank; the 9-dot fonts carry IBM's 9-dot
+forms and their own 9th column; the renderers use the set where this copy has no MS-DOS font, the VGA's 9-dot
+cells the 9-dot fonts."""
+import contextlib
 import json
 import os
 import unicodedata
@@ -15,6 +17,9 @@ from llra.codepage import Codepage, list_codepages
 
 FONTS = lcd.FONT_DIR
 SIZES = (8, 14, 16)
+CELLS = [(w, h) for w in (8, 9) for h in SIZES]
+# CP437 characters whose IBM VGA 9-dot form differs from the 8-dot one in columns 0-7 (none at 8 lines)
+NINE_DOT_FORMS = {16: "0MTVWXYZmvwx¢¥¼½æ₧↔", 14: "\"+-MTVWXYZmvw¢¥±æ÷₧↔", 8: ""}
 # the coverage the pack gives (same at every size): byte -> code point the font has no glyph for
 MISSING = {
     "cp864": {0x99: 0xFEF7, 0x9A: 0xFEF8, 0x9D: 0xFEFB, 0x9E: 0xFEFC, 0xA2: 0xFE82, 0xA5: 0xFE84, 0xA8: 0xFE8E,
@@ -48,20 +53,30 @@ def all_codepages():
     return [n for group in list_codepages().values() for n in group]
 
 
+def rows(d, b):
+    """Glyph b of a font .json as rows of 0/1."""
+    rb, w, raw = d["row_bytes"], d["width"], bytes.fromhex(d["glyphs"][b])
+    return [[(int.from_bytes(raw[y * rb:(y + 1) * rb], "big") >> (rb * 8 - 1 - x)) & 1 for x in range(w)]
+            for y in range(d["height"])]
+
+
 class OpenFontCoverage(unittest.TestCase):
     def test_every_codepage_every_size(self):
-        """A font per codepage and size; its chars are exactly what the screen shows for each byte."""
+        """A font per codepage and size (8 and 9 dots); its chars are exactly what the screen shows for each
+        byte."""
         for name in all_codepages():
             cp = Codepage(name)
-            for h in SIZES:
-                with self.subTest(cp=name, h=h):
-                    d = load(f"open-vga-{cp.name}-8x{h}")
-                    self.assertEqual((d["width"], d["height"], d["row_bytes"]), (8, h, 1))
+            for w, h in CELLS:
+                with self.subTest(cp=name, w=w, h=h):
+                    d = load(f"open-vga-{cp.name}-{w}x{h}")
+                    rb = (w + 7) // 8
+                    self.assertEqual((d["width"], d["height"], d["row_bytes"]), (w, h, rb))
                     self.assertEqual(len(d["glyphs"]), 256)
-                    self.assertTrue(all(len(g) == 2 * h for g in d["glyphs"]))
+                    self.assertTrue(all(len(g) == 2 * h * rb for g in d["glyphs"]))
                     self.assertEqual(d["chars"], cp.screen)
                     self.assertIn("CC BY-SA 4.0", d["license"])
                     psf = open(os.path.join(FONTS, d["name"] + ".psf"), "rb").read()
+                    self.assertEqual(psf[24:32], bytes([h, 0, 0, 0, w, 0, 0, 0]))
                     self.assertEqual(psf[32:], b"".join(bytes.fromhex(g) for g in d["glyphs"]))
 
     def test_missing_listed_never_replaced(self):
@@ -69,9 +84,9 @@ class OpenFontCoverage(unittest.TestCase):
         blank; every other byte with a visible character has pixels."""
         for name in all_codepages():
             cp = Codepage(name)
-            for h in SIZES:
-                with self.subTest(cp=name, h=h):
-                    d = load(f"open-vga-{cp.name}-8x{h}")
+            for w, h in CELLS:
+                with self.subTest(cp=name, w=w, h=h):
+                    d = load(f"open-vga-{cp.name}-{w}x{h}")
                     missing = {int(k, 16): int(v.split()[0][2:], 16) for k, v in d["missing"].items()}
                     self.assertEqual(missing, MISSING.get(name, {}))
                     undefined = {int(k, 16) for k in d["undefined"]}
@@ -84,28 +99,65 @@ class OpenFontCoverage(unittest.TestCase):
                         elif b in missing:
                             self.assertTrue(blank, hex(b))
                         elif ch not in BLANK_OK:
-                            self.assertFalse(blank, f"{name} 8x{h} byte {b:#04x} {ch!r} has no pixels")
+                            self.assertFalse(blank, f"{name} {w}x{h} byte {b:#04x} {ch!r} has no pixels")
 
     def test_cp437_keeps_ibm_forms(self):
         """CP437's E0h is IBM's alpha form (the Bm437 glyph), not the pack's redrawn Greek alpha that a Greek
         codepage gets; the same holds for every codepage that has CP437's character at that byte."""
-        for h in SIZES:
-            with self.subTest(h=h):
-                ibm = load(f"open-vga-cp437-8x{h}")["glyphs"]
-                greek = load(f"open-vga-cp737-8x{h}")
+        for w, h in CELLS:
+            with self.subTest(w=w, h=h):
+                ibm = load(f"open-vga-cp437-{w}x{h}")["glyphs"]
+                greek = load(f"open-vga-cp737-{w}x{h}")
                 self.assertEqual(greek["chars"][0x98], "α")
                 self.assertNotEqual(ibm[0xE0], greek["glyphs"][0x98])
-                self.assertEqual(load(f"open-vga-cp865-8x{h}")["glyphs"][0xE0], ibm[0xE0])
+                self.assertEqual(load(f"open-vga-cp865-{w}x{h}")["glyphs"][0xE0], ibm[0xE0])
 
     def test_cyrillic_and_box_drawing(self):
         """The Cyrillic codepages have every letter and every box-drawing character the codepage defines."""
         for name in ("cp866", "cp855", "cp1125", "cp1251", "koi8-r", "koi8-u", "iso8859-5", "mac-cyrillic"):
-            for h in SIZES:
-                d = load(f"open-vga-{name}-8x{h}")
-                self.assertEqual(d["missing"], {}, (name, h))
+            for w, h in CELLS:
+                d = load(f"open-vga-{name}-{w}x{h}")
+                self.assertEqual(d["missing"], {}, (name, w, h))
                 for b, ch in enumerate(d["chars"]):
                     if "Ѐ" <= ch <= "ӿ" or "─" <= ch <= "▟":
-                        self.assertTrue(any(bytes.fromhex(d["glyphs"][b])), (name, h, hex(b), ch))
+                        self.assertTrue(any(bytes.fromhex(d["glyphs"][b])), (name, w, h, hex(b), ch))
+
+
+class NineDotFonts(unittest.TestCase):
+    def test_nine_dot_forms(self):
+        """In CP437 the 9-dot fonts differ from the 8-dot ones in columns 0-7 exactly at IBM's 9-dot forms (M T V
+        W X Y Z m v w x ...); 9x8 has the 8x8 glyphs."""
+        for h in SIZES:
+            with self.subTest(h=h):
+                d8, d9 = load(f"open-vga-cp437-8x{h}"), load(f"open-vga-cp437-9x{h}")
+                differ = "".join(d9["chars"][b] for b in range(256)
+                                 if [r[:8] for r in rows(d9, b)] != rows(d8, b))
+                self.assertEqual(sorted(differ), sorted(NINE_DOT_FORMS[h]))
+
+    def test_ninth_column(self):
+        """The 9th column: the pack's line-drawing repeat per character. The bytes where it is not the VGA's
+        byte rule (C0h-DFh repeat column 8, else blank) are listed; on CP437-layout pages there are none (so
+        these draw as the VGA would), and in KOI8-U the line drawing at 80h-BFh joins and the letters at
+        C0h-DFh keep their 9th column blank."""
+        for name in all_codepages():
+            for h in SIZES:
+                d = load(f"open-vga-{name}-9x{h}")
+                listed = {int(k, 16) for k in d["ninth_not_byte_rule"]}
+                for b in range(256):
+                    g = rows(d, b)
+                    rule = [r[7] if 0xC0 <= b <= 0xDF else 0 for r in g]
+                    self.assertEqual([r[8] for r in g] != rule, b in listed, (name, h, hex(b)))
+        for name in ("cp437", "cp850", "cp860", "cp863", "cp865", "cp866", "cp1125", "cp737", "cp862",
+                     "hp200lx-cm866", "keyrus-866"):
+            for h in SIZES:
+                want = ["0xD7"] if (name, h) == ("cp850", 8) else []     # Î at 8 lines touches column 7
+                self.assertEqual(load(f"open-vga-{name}-9x{h}")["ninth_not_byte_rule"], want, (name, h))
+        d = load("open-vga-koi8-u-9x16")
+        self.assertEqual(d["chars"][0x80], "─")
+        self.assertEqual([r[8] for r in rows(d, 0x80)], [r[7] for r in rows(d, 0x80)])
+        self.assertEqual(d["chars"][0xD6], "ж")
+        self.assertEqual([r[8] for r in rows(d, 0xD6)], [0] * 16)
+        self.assertTrue(any(r[7] for r in rows(d, 0xD6)))
 
 
 class OpenFontRendering(unittest.TestCase):
@@ -123,10 +175,46 @@ class OpenFontRendering(unittest.TestCase):
                     self.assertEqual(fs.glyphs, lcd.Font(fs.source).glyphs)
                     self.assertEqual(fs.missing, [])
 
+    def test_nine_dot_cells_use_nine_dot_fonts(self):
+        """FontSet with 9 dots (vga.Raster's cells): the open 9-dot font as it is, 9 wide; with 8 dots
+        (retroterm's Tek text) the 8-dot font, unchanged."""
+        for name in ("cp437", "cp1125", "koi8-u", "cp1251"):
+            for h in SIZES:
+                with self.subTest(cp=name, h=h), self.without_msdos():
+                    fs = vga.FontSet(Codepage(name), h, 9)
+                    self.assertEqual(fs.source, f"open-vga-{name}-9x{h}")
+                    self.assertEqual(fs.glyphs, lcd.Font(fs.source).glyphs)
+                    fs8 = vga.FontSet(Codepage(name), h)
+                    self.assertEqual(fs8.source, f"open-vga-{name}-8x{h}")
+                    self.assertEqual({len(r) for g in fs8.glyphs for r in g}, {8})
+        with self.without_msdos():
+            ras = vga.Raster(None, Codepage("cp1125"))
+            self.assertEqual(ras.font(16).source, "open-vga-cp1125-9x16")
+
+    def test_eight_dot_font_gets_the_vga_ninth_column(self):
+        """An 8-dot font in 9-dot cells (MS-DOS's, which has only 8-dot forms): the 9th column is the VGA's,
+        C0h-DFh repeat column 8, else blank."""
+        name = "msdos-cp437-8x16"
+        if not os.path.isfile(os.path.join(FONTS, name + ".json")):
+            name = "open-vga-cp437-8x16"
+            real = os.path.isfile
+            hide = lambda p: real(p) and not os.path.basename(p).startswith(("msdos-", "open-vga-cp437-9x"))
+            ctx = mock.patch("dosscreen.vga.os.path.isfile", side_effect=hide)
+        else:
+            ctx = contextlib.nullcontext()
+        with ctx:
+            fs = vga.FontSet(Codepage("cp437"), 16, 9)
+        self.assertEqual(fs.source, name)
+        f8 = lcd.Font(name).glyphs
+        for b in range(256):
+            self.assertEqual([r[:8] for r in fs.glyphs[b]], f8[b], hex(b))
+            self.assertEqual([r[8] for r in fs.glyphs[b]], [r[7] if 0xC0 <= b <= 0xDF else 0 for r in f8[b]])
+
     def test_msdos_preferred_when_present(self):
         if not os.path.isfile(os.path.join(FONTS, "msdos-cp437-8x16.json")):
             self.skipTest("no MS-DOS fonts in this copy")
         self.assertEqual(vga.FontSet(Codepage("cp437"), 16).source, "msdos-cp437-8x16")
+        self.assertEqual(vga.FontSet(Codepage("cp437"), 16, 9).source, "msdos-cp437-8x16")
 
     def test_missing_falls_back_by_unicode(self):
         """A byte the open font lacks is drawn by the by-Unicode path (here the '?' glyph), and is listed."""
@@ -136,6 +224,11 @@ class OpenFontRendering(unittest.TestCase):
         q = lcd.glyphs_by_char("8x16", fs.source)["?"]
         self.assertEqual(fs.glyphs[0xC0], q)
         self.assertEqual(fs.glyphs[0xE0], lcd.Font(fs.source).glyphs[0xE0])     # alef from the font
+        fs = vga.FontSet(Codepage("cp1255"), 16, 9)
+        self.assertEqual(fs.source, "open-vga-cp1255-9x16")
+        self.assertEqual(fs.missing, sorted(MISSING["cp1255"]))
+        self.assertEqual(fs.glyphs[0xC0], [list(r) + [r[7]] for r in q])         # '?', the VGA's 9th column
+        self.assertEqual(fs.glyphs[0xE0], lcd.Font(fs.source).glyphs[0xE0])
 
 
 if __name__ == "__main__":

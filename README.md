@@ -172,7 +172,9 @@ The screens are drawn with real bitmap fonts (`fonts/`, see [fonts/README.md](fo
 
 - **Open VGA set** (`open-vga-*`): the IBM VGA/EGA text-mode fonts, re-encoded for every supported
   codepage, from [The Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/) by VileR,
-  licensed under CC BY-SA 4.0 (`fonts/LICENSE-oldschool-pc-font-pack.txt`). This is the default VGA look.
+  licensed under CC BY-SA 4.0 (`fonts/LICENSE-oldschool-pc-font-pack.txt`). This is the default VGA look,
+  in 9-dot cells: the 9-dot fonts give IBM's 9-dot letter forms (M W m w Ж Ш ...), as a real VGA shows
+  them in its 9-dot text modes.
 - **HP 200LX fonts** (`rom-*`, `keybez-*`): the palmtop's own LCD fonts in its four sizes and the code
   pages of its ROM and its KEYBEZ keyboard kits, for the LCD look.
 - **KEYRUS fonts** (`keyrus-*`): the fonts of the KEYRUS Cyrillic keyboard driver for DOS.

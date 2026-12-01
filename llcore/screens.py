@@ -150,7 +150,8 @@ _FONTS = {}
 
 def font_table(look="vga", cp="cp437", height=16, mode="80x25"):
     """{w, h, xrep, glyphs: [hex rows]} for the canvas: 256 glyphs indexed by the screen byte. VGA: the
-    codepage's PC font (dosscreen.vga.FontSet, 8 dots wide; the canvas adds the 9th column); LCD: the
+    codepage's PC font as dosscreen.vga.Raster draws it (FontSet with 9 dots: 9 wide, the 9th column from a
+    9-dot font or the VGA's C0h-DFh repeat for an 8-dot one); LCD: the
     palmtop's own font for the mode (dosscreen.lcd) and the mode's geometry: cols x rows cells of cw x h,
     width x height pixels (640 x 200, 198 or 192), pixel [1, 1] (square: the panel's pixel aspect is in none
     of our notes)."""
@@ -172,8 +173,8 @@ def font_table(look="vga", cp="cp437", height=16, mode="80x25"):
     else:
         if height not in (8, 14, 16):
             raise ValueError("VGA cell heights: 8, 14, 16")
-        fs = vga.FontSet(page, height)
-        glyphs, w, h, name, xrep, cursor = fs.glyphs, 8, height, fs.source, 1, None
+        fs = vga.FontSet(page, height, 9)
+        glyphs, w, h, name, xrep, cursor = fs.glyphs, 9, height, fs.source, 1, None
     rb = (w + 7) // 8
     out = []
     for g in glyphs:
