@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright 2026 Vasyl Samoilov
 // The remote screens on a canvas, drawn cell by cell from the core's stream with the real PC fonts the core
-// serves (/api/font: VGA from the codepage's MS-DOS font, or the palmtop's LCD fonts), and the two pages
-// that show them: Remote control (LapLink 6's DOS host) and Terminal (retroterm).
+// serves (/api/font: the PC looks VGA, VGA + DOS codepage and EGA from the codepage's PC fonts, or the
+// palmtop's LCD fonts), and the two pages that show them: Remote control (LapLink 6's DOS host) and Terminal
+// (retroterm). The look is the session's (its `look` parameter, set by the Look selector for every page),
+// else the page's last choice.
 import {
   act, api, ask, bytes, clear, confirmBox, dialog, fail, fileUrl, flowLeds, flowState, FLOWS, go, h, human, laplinkTask,
   ledClass, lineStrip, live, on, page,
   pref, select, state, taskLabel, terminalTask, toast, upload, duration,
 } from "./app.js";
-import { fitScale, geometry, lcdWindow, render, unpack } from "./raster.js";
+import { cellHeight, fitScale, geometry, lcdWindow, PC_LOOKS, render, unpack } from "./raster.js";
+
+// the PC looks as the selectors name them (dosscreen.vga.LOOKS)
+const PC_LOOK_LABELS = [["vga", "VGA"], ["vga-cp", "VGA + DOS codepage"], ["ega", "EGA"]];
+const drawLook = look => look === "lcd" || PC_LOOKS.includes(look) ? look : "vga";
 
 // ---- the screen model (one per task with a screen; it gets every message, shown or not)
 const models = new Map();
@@ -83,8 +89,8 @@ export class ScreenView {
   async draw() {
     const m = this.model;
     if (!m) return;
-    const look = this.look === "lcd" ? "lcd" : "vga";
-    const f = m.graphics && m.px ? null : await font(look, this.cp, m.mode === 7 ? 14 : ({ 25: 16, 28: 14, 43: 8, 50: 8 }[m.rows] || 16), this.lcdMode);
+    const look = drawLook(this.look);
+    const f = m.graphics && m.px ? null : await font(look, this.cp, cellHeight(look === "lcd" ? "vga" : look, m.mode, m.rows), this.lcdMode);
     if (m !== this.model) return;
     const g = geometry(look, m, f);
     if (this.c.width !== g.w || this.c.height !== g.h) {
@@ -117,7 +123,7 @@ export class ScreenView {
     const availH = boxH - padY;
     box.style.maxHeight = Math.max(0, Math.floor(boxH)) + "px";
     const gfx = !!(this.model && this.model.graphics && this.model.px);
-    const look = this.look === "lcd" ? "lcd" : "vga";
+    const look = drawLook(this.look);
     const [sx, sy] = fitScale(look, W, H, availW * dpr, availH * dpr, gfx);
     const cw = Math.round(W * sx) / dpr, ch = Math.round(H * sy) / dpr;
     const key = `${look}:${W}x${H}*${sx}x${sy}@${dpr}=${cw}x${ch}`;
@@ -183,7 +189,14 @@ page("remote", {
       RC.view = new ScreenView(RC.canvas, keyHandler(rcTask, true));
       RC.status = h("div", { class: "statusline" });
       RC.empty = h("div", { class: "empty" });
+      RC.look = select(PC_LOOK_LABELS, pref("remote.look") || "vga", { "aria-label": "Look", onchange: e => {
+        pref("remote.look", e.target.value);
+        const t = rcTask();
+        if (t) act(t.id, "look", { look: e.target.value }).catch(fail);
+        renderRemote();
+      } });
       RC.body = h("div", { class: "cols" }, h("div", { class: "main" },
+        h("div", { class: "row muted" }, "Look", RC.look),
         h("div", { class: "screen-wrap" }, RC.canvas),
         keyBar(rcTask, [["Ctrl+Alt+Del", "ctrl-alt-del"], ["Ctrl+Break", "ctrl-break"], ["Ctrl+Esc", "ctrl-esc"], ["Alt+Tab", "alt-tab"],
           ["Alt", "alt"], ["Esc", "esc"], ...FKEYS, ["PrtSc", "prtsc"]]),
@@ -208,7 +221,8 @@ function renderRemote() {
   }
   const m = model(t.id);
   if (RC.view.model !== m) RC.view.bind(m);
-  RC.view.set("vga", t.params.codepage);
+  if (PC_LOOKS.includes(t.params.look)) RC.look.value = t.params.look;       // the session's, else the last pick
+  RC.view.set(RC.look.value || "vga", t.params.codepage);
   clear(RC.status, `${t.peer || taskLabel(t)} · mode ${(m.mode ?? 3).toString(16).toUpperCase().padStart(2, "0")}h · ${m.cols}×${m.rows}${m.graphics ? " graphics" : ""}`,
     lineStrip(t));
 }
@@ -307,8 +321,13 @@ function buildTerminal(el) {
   }, { passive: false });
   T.emu = select((state.core && state.core.emulations) || ["ansi"], "", { "aria-label": "Emulation", onchange: e => act(tt().id, "emulation", { name: e.target.value }).catch(fail) });
   T.cp = select([], "", { "aria-label": "Codepage", onchange: e => act(tt().id, "codepage", { name: e.target.value }).catch(fail) });
-  T.look = select([["vga", "VGA"], ["lcd:80x25", "HP 200LX LCD 80×25"], ["lcd:64x18", "LCD 64×18"], ["lcd:40x16", "LCD 40×16"]], pref("term.look") || "vga",
-    { "aria-label": "Look", onchange: e => { pref("term.look", e.target.value); renderTerminal(); } });
+  T.look = select([...PC_LOOK_LABELS, ["lcd:80x25", "HP 200LX LCD 80×25"], ["lcd:64x18", "LCD 64×18"], ["lcd:40x16", "LCD 40×16"]], pref("term.look") || "vga",
+    { "aria-label": "Look", onchange: e => {
+      pref("term.look", e.target.value);
+      const t = tt();
+      if (t) act(t.id, "look", { look: e.target.value }).catch(fail);
+      renderTerminal();
+    } });
   api("GET", "/api/codepages").then(r => clear(T.cp, Object.values(r.groups).flat().map(c => h("option", { value: c }, c)))).then(renderTerminal).catch(() => {});
   T.xfer = h("section", { class: "card xfer", "aria-label": "Transfer" });
   T.line = h("dl", { class: "facts mono" });
@@ -361,6 +380,8 @@ function renderTerminal() {
   }
   const m = model(t.id);
   if (T.view.model !== m) T.view.bind(m);
+  const own = t.params.look === "lcd" ? "lcd:80x25" : t.params.look;      // the session's, else the last pick
+  if (own && [...T.look.options].some(o => o.value === own)) T.look.value = own;
   const [look, mode] = (T.look.value || "vga").split(":");
   T.view.set(look, t.codepage, mode);
   T.emu.value = t.params.emulation;

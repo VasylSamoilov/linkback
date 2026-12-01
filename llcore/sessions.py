@@ -155,6 +155,8 @@ class LapLinkTask(Task):
         if p.timeout is not None:
             p.timeout = float(p.timeout)
         pub = p.as_dict()                       # no password
+        if p.kind == "ll6":                     # the look the pages draw the DOS screen in ("" their own)
+            pub["look"] = _look(args.get("look") or "", SCREEN_LOOKS)
         title = args.get("title") or "%s on %s" % (lremote.SHORT.get(p.kind, p.kind), p.port)
         super().__init__(core, tid, title, pub)
         self.p = p
@@ -605,6 +607,14 @@ class LapLinkTask(Task):
             raise ApiError(409, "repaint is for a LapLink 6 DOS host")
         return self.run("repaint", lambda fs: fs.repaint(), dict(a, wait=a.get("wait", 2)))
 
+    def do_look(self, a):
+        """LapLink 6: the look every page draws the DOS screen in (vga, vga-cp, ega; "" each page's own)."""
+        if self.fs.kind != "ll6":
+            raise ApiError(409, "a look is for a LapLink 6 DOS host's screen")
+        self.params["look"] = _look(a.get("look", ""), SCREEN_LOOKS)
+        self.core.task_changed(self)
+        return {"look": self.params["look"]}
+
     def do_close(self, a):
         self.core.close_task(self.id)
         return {}
@@ -615,7 +625,16 @@ TERM_DEFAULTS = dict(target="", baud=19200, framing="8N1", flow="none", parity=N
                      codepage="cp437", download_dir="", auto=True, scrollback=2000, ice=False, echo=False,
                      transfer_mode="binary", apply_mode=False, apply_mtime=True, backspace=None, crlf=False,
                      init="", dial="", prefix="ATDT", entry="", name="", term_type="", prompt_timeout=120.0,
-                     strip8=False)
+                     strip8=False, look="")
+# a session's look: what the pages draw it in ("" = each page's own choice); the LCD with its mode
+TERM_LOOKS = ("vga", "vga-cp", "ega", "lcd", "lcd:80x25", "lcd:64x18", "lcd:40x16")
+SCREEN_LOOKS = ("vga", "vga-cp", "ega")          # LapLink 6's DOS screen
+
+
+def _look(value, allowed):
+    if value not in ("",) + allowed:
+        raise ApiError(400, "look: one of " + ", ".join(allowed))
+    return value
 
 
 class CoreUI:
@@ -661,7 +680,7 @@ class TerminalTask(Task):
             if ent is None:
                 raise ApiError(404, "%s: not in the phonebook" % args["entry"])
             o = dict(ent.options)
-            for k in ("baud", "framing", "flow", "parity", "emulation", "codepage", "backspace", "prefix"):
+            for k in ("baud", "framing", "flow", "parity", "emulation", "codepage", "backspace", "prefix", "look"):
                 if k in o:
                     p[k] = int(o[k]) if k == "baud" else o[k]
             if "transfer" in o:
@@ -679,6 +698,7 @@ class TerminalTask(Task):
             raise ApiError(400, "unknown parameters %s" % sorted(unknown))
         if p["emulation"] not in emulation.NAMES:
             raise ApiError(400, "emulation: one of " + ", ".join(emulation.NAMES))
+        p["look"] = _look(p["look"] or "", TERM_LOOKS)
         p["flow"] = _flow(p["flow"])
         p["baud"] = int(p["baud"])
         p["download_dir"] = os.path.abspath(os.path.expanduser(p["download_dir"] or core.download_dir))
@@ -892,6 +912,12 @@ class TerminalTask(Task):
         self.screen.changed("all")
         self.core.task_changed(self)
         return {"codepage": cp.name}
+
+    def do_look(self, a):
+        """The look every page draws this session in (vga, vga-cp, ega, lcd or lcd:MODE; "" each page's own)."""
+        self.params["look"] = _look(a.get("look", ""), TERM_LOOKS)
+        self.core.task_changed(self)
+        return {"look": self.params["look"]}
 
     def do_ice(self, a):
         if bool(a.get("on", not self.term.ice)) != self.term.ice:

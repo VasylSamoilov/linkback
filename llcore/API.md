@@ -59,7 +59,8 @@ Start: `kind` (`llra`, `ll6`, `winpeer`, `tcport`), `port` (a serial port, `dosb
 `parport:/dev/parport0`, `lpt:0x378`), `speed`, `codepage` (remote names), `password`, `user`, `name` (ours),
 `compress`, `timeout`; `serve: [[letter, folder]]`, `printers: [[lpt 0-2, target]]`, `read_only` (LLRA
 server mode: the palmtop gets our folders and printers while connected); `role: serve` with `tcport`: our
-folders for Total Commander as Client; `short` (tcport: 8.3 names).
+folders for Total Commander as Client; `short` (tcport: 8.3 names); `look` (`ll6`: `vga`, `vga-cp` or `ega`,
+the look the pages draw the DOS screen in; `""` each page's own).
 
 Task fields: `peer`, `line` (the link's own text, `115200 baud`), `line_info` (as a terminal's `line`: LLRA
 `flow none` + `wiring "3-wire, no handshake lines"`; LapLink 6 `flow rtscts` + `wiring "DTR→DCD (the host
@@ -87,6 +88,7 @@ elapsed, steps).
 | `chat` | `text` | Windows peer |
 | `keys` | `keys: [names or {char, scan, ext, shift}]`, `text`, `literal` | LapLink 6: `enter esc tab backspace up down left right home end pgup pgdn ins del f1-f12 ctrl-alt-del ctrl-break ctrl-esc alt-tab alt prtsc`, `ctrl-X`, `alt-X`, `shift-fN` |
 | `repaint` | | LapLink 6 |
+| `look` | `look` (`vga`, `vga-cp`, `ega`, `""`) | LapLink 6: `{look}`, stored in the task's `params` for every page |
 | `close` | | |
 
 ### Terminal (`type: terminal`)
@@ -95,8 +97,9 @@ Start: `target` (anything retroterm's `--port` takes: `/dev/ttyUSB0`, `telnet:HO
 `socket://`, `rfc2217://`, `exec:COMMAND`), `baud`, `framing`, `parity`, `flow`, `emulation`, `codepage`,
 `download_dir`, `auto` (auto ZMODEM/Kermit), `scrollback`, `ice`, `echo`, `transfer_mode`, `apply_mode`,
 `apply_mtime`, `backspace`, `crlf`, `init` (modem), `dial` + `prefix`, `entry` (a phonebook name),
-`term_type`, `prompt_timeout` (seconds for "which files?", default 120). No target: an offline terminal
-(host mode can listen).
+`term_type`, `prompt_timeout` (seconds for "which files?", default 120), `look` (`vga`, `vga-cp`, `ega`,
+`lcd`, `lcd:80x25`, `lcd:64x18`, `lcd:40x16`: the look the pages draw it in, also a phonebook entry's
+`look=`; `""` each page's own). No target: an offline terminal (host mode can listen).
 
 Task fields: `emulation`, `codepage`, `ice`, `echo`, `doorway`, `capture`, `message`, `busy` (the running
 transfer, host mode or server), `line` (type, baud, framing, flow, number, CONNECT), `line_text` (the line
@@ -116,6 +119,7 @@ held by CTS / DSR low), `stalled` (the driver's XON/XOFF and the queue not drain
 |---|---|
 | `keys` | `keys: [up down left right home end pgup pgdn ins del f1-f12 bs enter tab backtab esc alt-X ...]`, `text` (encoded to the codepage), `bytes` (base64) |
 | `emulation`, `codepage` | `name` |
+| `look` | `look` (as at the start): stored in the task's `params`, every page follows it |
 | `ice`, `echo`, `doorway`, `auto` | `on` |
 | `capture` | `on`, `path?` (default `<state>/captures/`) |
 | `scroll` | `delta` or `to` (0 = live) |
@@ -157,7 +161,7 @@ deadline) is `skip-all`; a task closed meanwhile copies nothing.
 | `PUT /api/uploads/<task>/<name>`, `GET /api/uploads/<task>` | files staged for a terminal's uploads |
 | `GET /api/ports` | serial and parallel ports, DOSBox-X nullmodem ports, terminal line forms |
 | `GET /api/codepages[?kind=]` | codepages (for a LapLink kind, or all in groups) |
-| `GET /api/font?look=vga&cp=&h=16` / `?look=lcd&cp=&mode=80x25` | 256 glyphs (hex rows) the canvas draws with; LCD: the glyphs dosscreen's Rasterizer draws (by Unicode from the palmtop fonts where the codepage has none) and the mode's geometry `cols, rows, cw, h, width, height` (640 x 200, 198 or 192), `cursor`, `colours`, `pixel: [1, 1]` (square: the panel's pixel aspect is not known) |
+| `GET /api/font?look=vga&cp=&h=16` / `?look=lcd&cp=&mode=80x25` | 256 glyphs (hex rows) the canvas draws with; the PC looks `vga` (the open set's 9-dot fonts), `vga-cp` (8-dot glyphs, the MS-DOS font where this copy has it, with the VGA's 9th column) and `ega` (8-dot), `h` 8, 14 or 16: `w` (9, 9, 8), `cell: [width at 80 columns, h]` (EGA mode 7's cells are 9 wide: the page adds the VGA's 9th column), `font` (the source); LCD: the glyphs dosscreen's Rasterizer draws (by Unicode from the palmtop fonts where the codepage has none) and the mode's geometry `cols, rows, cw, h, width, height` (640 x 200, 198 or 192), `cursor`, `colours`, `pixel: [1, 1]` (square: the panel's pixel aspect is not known) |
 | `GET /api/info` | the core: folders, kinds, speeds, emulations, protocols |
 
 ## Transfer log and phonebook

@@ -4,8 +4,9 @@
 (/api/font) against dosscreen.lcd.Rasterizer per mode, and, with node, llcore/web/raster.js's pixels for the
 same screens (the core's screen stream as the page gets it) against dosscreen's own frames: the LCD in
 80x25, 64x18 (its window following the cursor), 40x16 and 40x25, the VGA look in 80x25, 40x25 videotex with
-mosaics and double height, mode 7, 50 rows, CGA and Tek graphics, blink and cursor phases, and the open 9-dot
-fonts (koi8-u, cp1125) at every cell height."""
+mosaics and double height, mode 7, 50 rows, CGA and Tek graphics, blink and cursor phases, the open 9-dot
+fonts (koi8-u, cp1125) at every cell height, and the three PC looks (VGA, VGA + DOS codepage, EGA) in cp437
+and cp1125 at every row count."""
 import base64
 import json
 import os
@@ -60,8 +61,13 @@ def frame_lcd(s, page, mode, blink, cursor):
     return lcd.Rasterizer(s, page, mode).frame(blink, cursor)
 
 
-def frame_vga(s, page, blink, cursor):
-    return vga.Raster(s, page).frame(blink, cursor)
+def frame_vga(s, page, blink, cursor, look="vga"):
+    return vga.Raster(s, page, look=look).frame(blink, cursor)
+
+
+# a line per codepage for the looks test: letters with 9-dot forms, line drawing at C0h-DFh, shading
+LOOK_TEXT = {"cp437": "MW mw TVXYZ ÷± ╔══╦══╗ ║░▒▓█║ ┌─┬─┐ Hello, world!",
+             "cp1125": "Привіт, світе! Їжак, щука, ґанок ЖМТШЩЮФ жмтшщюф ╔═╗ ┌─┐ │▓▒░│"}
 
 
 class Geometry(unittest.TestCase):
@@ -112,7 +118,7 @@ class Pixels(unittest.TestCase):
             font = None
             if not s.graphics:
                 font = font_table("lcd", cp, mode=mode) if look == "lcd" else \
-                    font_table("vga", cp, vga.text_cell_height(s.mode, s.rows))
+                    font_table(look, cp, vga.text_cell_height(s.mode, s.rows, look))
             cases.append({"look": look, "msg": msg, "font": font, "blink": blink, "cursor": cursor})
         for (name, s, look, cp, mode, blink, cursor, want, fac), got in zip(items, self.render(cases)):
             self.assertEqual((got["w"], got["h"]), (len(want[0]), len(want)), name)
@@ -191,6 +197,28 @@ class Pixels(unittest.TestCase):
                 s.set_cursor(4, 6)
                 items.append(("vga %s %dx%d mode %d" % (cp, cols, rows, mode), s, "vga", cp, None, True, True,
                               frame_vga(s, page, True, True), None))
+        self.check(items)
+
+    def test_pc_looks(self):
+        """The three PC looks (VGA, VGA + DOS codepage, EGA), cp437 and cp1125 with Ukrainian text: every byte
+        and a line of text at 25, 28, 43 and 50 rows, 40 columns, mode 7, cursor shapes in VGA lines (the EGA's
+        14-line cell keeps their distance from the bottom), blink phases and the factors."""
+        items = []
+        for look in vga.LOOKS:
+            for cp in ("cp437", "cp1125"):
+                page = Codepage(cp)
+                text = page.encode(LOOK_TEXT[cp])
+                for cols, rows, mode in ((80, 25, 3), (80, 28, 3), (80, 43, 3), (80, 50, 3), (40, 25, 1), (80, 25, 7)):
+                    for blink, cursor, shape in ((True, True, None), (False, True, (0, 15)), (True, True, (6, 7))):
+                        s = text_screen(cols, rows, mode)
+                        s.put_text(1, 0, text[:cols], bytes([0x1E]) * min(cols, len(text)))
+                        s.set_cursor(1, 4)
+                        if shape:
+                            s.set_cursor_shape(*shape)
+                        fac = vga.Raster(s, page, look=look).factors()
+                        name = "%s %s %dx%d mode %d %s/%s %s" % (look, cp, cols, rows, mode, blink, cursor, shape)
+                        items.append((name, s, look, cp, None, blink, cursor,
+                                      frame_vga(s, page, blink, cursor, look), fac))
         self.check(items)
 
 

@@ -1,16 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright 2026 Vasyl Samoilov
 // A screen's pixels as dosscreen draws them (no DOM here, so tests run it under node and compare it with
-// dosscreen's own frames): the VGA look (dosscreen/vga.py: 9-dot cells, 18 at 40 columns, MDA rules in mode 7,
-// videotex mosaics and double height, graphics through the core's effective palette) and the palmtop's LCD
-// (dosscreen/lcd.py: its own fonts and geometry as the core serves them with /api/font, 640 wide, monochrome).
-// Pixels are drawn at scale 1; factors() gives the integer scale per axis for the display, fitScale() the
-// whole factors that fit the screen's box (never below 1x1; the box scrolls when even that is too big).
+// dosscreen's own frames): the PC looks (dosscreen/vga.py: "vga" 9-dot cells with the 9-dot fonts, "vga-cp"
+// 8-dot glyphs in 9-dot cells, "ega" 8-dot cells 14 lines high; doubled width at 40 columns, MDA rules in
+// mode 7, videotex mosaics and double height, graphics through the core's effective palette) and the
+// palmtop's LCD (dosscreen/lcd.py: its own fonts and geometry as the core serves them with /api/font, 640
+// wide, monochrome). Pixels are drawn at scale 1; factors() gives the integer scale per axis for the display,
+// fitScale() the whole factors that fit the screen's box (never below 1x1; the box scrolls when even that is
+// too big).
 
 // ---- geometry
-export function vgaCellHeight(mode, rows) {
+export const PC_LOOKS = ["vga", "vga-cp", "ega"];
+
+// The text cell's height in a PC look (vga.text_cell_height)
+export function cellHeight(look, mode, rows) {
   if (mode === 7) return 14;
+  if (look === "ega") return rows === 43 || rows === 50 ? 8 : 14;
   return { 25: 16, 28: 14, 43: 8, 50: 8 }[rows] || 16;
+}
+export function vgaCellHeight(mode, rows) { return cellHeight("vga", mode, rows); }
+
+// The text cell's width in dots at 80 columns (vga.cell_dots): 8 on the EGA except mode 7, else 9
+export function cellDots(look, mode) { return look === "ega" && mode !== 7 ? 8 : 9; }
+
+// The cursor's lines in the look's cell (vga.cursor_lines): a shorter cell keeps the distance from the bottom
+export function cursorLines(shape, mode, rows, look) {
+  let a = shape[0] & 0x1f, b = shape[1] & 0x1f;
+  const d = cellHeight("vga", mode, rows) - cellHeight(look, mode, rows);
+  if (d > 0) { a = Math.max(0, a - d); b = Math.max(0, b - d); }
+  return [a, b];
 }
 
 // The picture at scale 1: {w, h} and for text {rows, cols, cw, ch} (vga.Raster.size / lcd.Rasterizer.size)
@@ -19,8 +37,8 @@ export function geometry(look, m, f) {
   if (look === "lcd") {
     return { w: f.width, h: f.height, rows: Math.min(f.rows, m.rows), cols: Math.min(f.cols, m.cols), cw: f.cw, ch: f.h };
   }
-  const cw = m.cols <= 40 ? 18 : 9, ch = vgaCellHeight(m.mode, m.rows);
-  return { w: m.cols * cw, h: m.rows * ch, rows: m.rows, cols: m.cols, cw, ch };
+  const dots = cellDots(look, m.mode), cw = m.cols <= 40 ? 2 * dots : dots, ch = cellHeight(look, m.mode, m.rows);
+  return { w: m.cols * cw, h: m.rows * ch, rows: m.rows, cols: m.cols, cw, ch, dots };
 }
 
 // Integer factors (sx, sy) for a picture w x h at horizontal scale sx: the VGA look 4:3 as on a PC monitor
@@ -141,10 +159,9 @@ export function render(u32, look, m, f, opts = {}) {
     }
     return { blinks };
   }
-  const h = g.ch, wide = m.cols <= 40;
-  const [s0, s1] = m.shape || [14, 15];
-  const a = s0 & 0x1f, b = s1 & 0x1f;
-  const line = new Array(9);
+  const h = g.ch, w = g.dots, wide = m.cols <= 40;
+  const [a, b] = cursorLines(m.shape || [14, 15], m.mode, m.rows, look);
+  const line = new Array(w);
   for (let r = 0; r < m.rows; r++) {
     for (let c = 0; c < m.cols; c++) {
       const i = r * m.cols + c;
@@ -158,17 +175,18 @@ export function render(u32, look, m, f, opts = {}) {
       for (let y = 0; y < h; y++) {
         const gy = dh ? Math.floor(y / 2) + (dh === 2 ? Math.floor(h / 2) : 0) : y;
         let px;
-        if (mosaic & 0x80) px = mosaicRow(mosaic, gy, h);
+        if (mosaic & 0x80) px = mosaicRow(mosaic, gy, h, w);
         else {
           px = line;
-          // the served table is 9 wide (the 9th column already as vga.FontSet gives it); an 8-wide one gets the
-          // VGA's 9th column here (C0h-DFh repeat the 8th)
-          for (let x = 0; x < 9; x++) px[x] = gy < f.h && x < f.w ? bits[gy * f.w + x] : 0;
-          if (f.w === 8) px[8] = ch >= 0xc0 && ch <= 0xdf ? px[7] : 0;
+          // the served table is as wide as the look's cells (the VGA looks' 9th column already as vga.FontSet
+          // gives it); an 8-wide one in a 9-dot cell (EGA mode 7) gets the VGA's 9th column here (C0h-DFh
+          // repeat the 8th)
+          for (let x = 0; x < w; x++) px[x] = gy < f.h && x < f.w ? bits[gy * f.w + x] : 0;
+          if (f.w === 8 && w === 9) px[8] = ch >= 0xc0 && ch <= 0xdf ? px[7] : 0;
         }
         const ul = underline && y === h - 1, curRow = cur && y >= a && y <= b;
         const row = (r * h + y) * g.w + c * g.cw;
-        for (let x = 0; x < 9; x++) {
+        for (let x = 0; x < w; x++) {
           const p = curRow ? fg : (px[x] || ul) ? fg : bg;
           if (wide) { u32[row + 2 * x] = p; u32[row + 2 * x + 1] = p; } else u32[row + x] = p;
         }

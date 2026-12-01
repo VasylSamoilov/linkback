@@ -409,6 +409,24 @@ class Terminal(CoreCase):
                          ("ours", False, "XON/XOFF ok"))
         self.c.delete("/api/tasks/%d" % t["id"])
 
+    def test_session_look(self):
+        """The look is the session's: from a phonebook entry's look=, changed by the look action for every
+        page, a look the pages do not have refused."""
+        with open(self.core.phonebook_path, "w") as f:
+            f.write("Box | exec:cat | codepage=cp1125 look=ega\n")
+        t = self.c.post("/api/tasks", {"type": "terminal", "entry": "Box"})["task"]
+        self.assertEqual((t["params"]["look"], t["params"]["codepage"]), ("ega", "cp1125"))
+        self.assertEqual(self.c.act(t["id"], "look", look="vga-cp"), {"look": "vga-cp"})
+        self.assertEqual(self.task(t["id"])["params"]["look"], "vga-cp")
+        self.assertEqual(self.c.act(t["id"], "look", look="lcd:64x18"), {"look": "lcd:64x18"})
+        with self.assertRaises(ClientError) as e:
+            self.c.act(t["id"], "look", look="cga")
+        self.assertEqual(e.exception.status, 400)
+        self.c.delete("/api/tasks/%d" % t["id"])
+        t = self.c.post("/api/tasks", {"type": "terminal", "target": "exec:cat"})["task"]
+        self.assertEqual(t["params"]["look"], "")                    # each page's own choice
+        self.c.delete("/api/tasks/%d" % t["id"])
+
     def test_sz_auto_download_and_rz_prompt(self):
         sock = self.c.websocket()
         self.assertEqual(sock.recv_json()["type"], "snapshot")
@@ -474,6 +492,14 @@ class Fonts(CoreCase):
         self.assertEqual(f["glyphs"][0xC4][28:32], "ff80")       # ─ joins: the 9th column repeats the 8th
         f = self.c.get("/api/font", look="lcd", cp="hp200lx-cm866", mode="64x18")
         self.assertEqual((f["w"], f["h"]), (10, 11))
+        # the PC looks: the bare VGA's 9-dot fonts, a DOS codepage font in 9-dot cells, the EGA's 8-dot cells
+        for look, w, h in (("vga", 9, 16), ("vga-cp", 9, 16), ("ega", 8, 14), ("ega", 8, 8)):
+            f = self.c.get("/api/font", look=look, cp="cp1125", h=h)
+            self.assertEqual((f["look"], f["w"], f["h"], f["cell"]), (look, w, h, [w, h]))
+        self.assertEqual(self.c.get("/api/font", look="vga", cp="cp437", h=16)["font"], "open-vga-cp437-9x16")
+        with self.assertRaises(ClientError) as e:
+            self.c.get("/api/font", look="cga", cp="cp437", h=16)
+        self.assertEqual(e.exception.status, 400)
 
     def test_static_pages(self):
         """The web interface is served without a token (it holds no data); its API calls need one."""
