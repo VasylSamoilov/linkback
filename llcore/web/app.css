@@ -162,6 +162,20 @@ canvas.screen:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .statusline { font-family: var(--mono); font-size: 12px; color: var(--muted); min-height: 1.4em; overflow-wrap: anywhere; }
 dl.facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: 13px; }
 dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+/* the Line panel: its text opens the editor, which takes the panel's place below it */
+.card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.card-head h2 { margin: 0; }
+button.linetext { min-height: 0; padding: 0; border: 0; font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere;
+  text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+button.linetext:hover { text-decoration-color: var(--accent); }
+form.lineedit { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); gap: 8px 12px; font-size: 13px; }
+form.lineedit[hidden] { display: none; }
+form.lineedit select, form.lineedit input { width: 100%; min-width: 0; }
+form.lineedit .note { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+form.lineedit .buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.speed { display: flex; gap: 6px; min-width: 0; }
+.speed > * { flex: 1 1 0; min-width: 0; }
+.speed > [hidden] { display: none; }
 
 /* stats tiles */
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 16px 0; }

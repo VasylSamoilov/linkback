@@ -231,7 +231,7 @@ on("current", () => { if (state.page === "remote") renderRemote(); });
 on("snapshot", () => { if (state.page === "remote") renderRemote(); });
 
 // ---- Terminal (retroterm)
-const T = { results: [], progress: null };
+const T = { results: [], progress: null, pending: new Map() };      // pending: task id -> line settings for the next Connect
 const LEDS = [["tx", "TX"], ["rx", "RX"], ["rts", "RTS"], ["cts", "CTS"], ["dtr", "DTR"], ["dsr", "DSR"], ["cd", "DCD"], ["ri", "RI"]];
 // the lights' tooltips: as retroterm.flow.LIGHT_TIPS (the window's status bar says the same)
 const LED_TIPS = { tx: "TX: data sent", rx: "RX: data received",
@@ -292,26 +292,136 @@ async function hostDialog(t) {
   await act(t.id, "host", { directory: v.directory, password: v.password || undefined, emulation: v.emulation || undefined,
     listen: v.how === "listen" ? Number(v.listen) : undefined, answer: v.how === "ring" ? "ring" : undefined });
 }
-async function reconnectDialog(t) {
+// ---- the line's settings: speed, framing, flow
+const SPEEDS = ["300", "600", "1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200", "230400"];
+const PARITIES = [["N", "none"], ["E", "even"], ["O", "odd"], ["M", "mark"], ["S", "space"]];
+// a connected serial port changes its settings at once (the core's line action); any other line on Connect
+const liveLine = t => ["connected", "busy"].includes(t.state) && ["serial", "rfc2217"].includes((t.line || {}).type);
+const connected = t => ["connected", "busy"].includes(t.state);
+function framingOf(fr, parity) {
+  // "8N1" (+ a parity word, as retroterm.connection.framing_with_parity) -> {bits, par, stop}
+  const m = /^([5-8])([NEOMS])(1\.5|[12])$/i.exec(fr || "") || [null, "8", "N", "1"];
+  let bits = m[1], par = m[2].toUpperCase();
+  const word = PARITIES.find(x => x[1] === parity);
+  if (word) {
+    if (word[0] !== "N" && par === "N" && bits === "8") bits = "7";
+    if (word[0] === "N" && par !== "N" && bits === "7") bits = "8";
+    par = word[0];
+  }
+  return { bits, par, stop: m[3] };
+}
+function lineNow(t) {
+  // the settings to show: the ones waiting for Connect, else the port's own, else the session's
   const p = t.params, ln = t.line || {};
+  if (liveLine(t)) {
+    const par = (PARITIES.find(x => x[1] === ln.parity) || PARITIES[0])[0];
+    return { baud: String(ln.baud || p.baud), framing: `${ln.data_bits}${par}${ln.stop_bits}`, flow: ln.flow || "none" };
+  }
+  if (T.pending.has(t.id)) return T.pending.get(t.id);
+  const f = framingOf(p.framing, p.parity);
+  return { baud: String(p.baud), framing: f.bits + f.par + f.stop, flow: p.flow || "none" };
+}
+const flowLabel = flow => (FLOWS.find(x => x[0] === flow) || [flow, flow])[1];
+const lineSummary = s => `${s.baud} ${s.framing} · ${flowLabel(s.flow)}`;
+function speedField(value, id) {
+  // a speed select with "other…" for a typed value; .value is the speed as text
+  value = String(value || "");
+  const known = SPEEDS.includes(value);
+  const sel = select([...SPEEDS, ["other", "other…"]], known ? value : value ? "other" : "19200", { id, "aria-label": "Speed" });
+  const other = h("input", { type: "number", min: "1", step: "1", value: known ? "" : value, placeholder: "baud",
+    "aria-label": "Speed in baud", hidden: sel.value !== "other" });
+  sel.addEventListener("change", () => { other.hidden = sel.value !== "other"; if (!other.hidden) other.focus(); });
+  const wrap = h("span", { class: "speed" }, sel, other);
+  Object.defineProperty(wrap, "value", { get: () => sel.value === "other" ? other.value.trim() : sel.value });
+  return wrap;
+}
+function checkSpeed(v) {
+  if (!/^\d+$/.test(v) || Number(v) <= 0) throw new Error("speed: a whole number of baud, e.g. 9600");
+  return Number(v);
+}
+
+async function reconnectDialog(t) {
+  const p = t.params;
   // a connected serial port: its settings change live (Apply, the values as the port has them); else on Connect
-  const live = ["connected", "busy"].includes(t.state) && ["serial", "rfc2217"].includes(ln.type);
-  const now = live ? { baud: String(ln.baud), framing: `${ln.data_bits}${(ln.parity || "none")[0].toUpperCase()}${ln.stop_bits}`, flow: ln.flow || "none" }
-    : { baud: String(p.baud), framing: p.framing, flow: p.flow };
-  const v = await ask("Line", [{ key: "target", label: "Line", value: p.target }, { key: "baud", label: "Baud", value: now.baud },
+  const live = liveLine(t), now = lineNow(t);
+  const v = await ask("Line", [{ key: "target", label: "Line", value: p.target }, { key: "baud", label: "Speed", el: speedField(now.baud, "f-baud") },
     { key: "framing", label: "Framing", value: now.framing }, { key: "flow", label: "Flow", type: "select", options: FLOWS, value: now.flow },
     { key: "dial", label: "Dial", value: "" }],
   live ? [{ text: "Connect", value: "connect" }, { text: "Apply", value: "apply", primary: true }] : "Connect",
-  live ? "Apply: baud, framing and flow on the open port now (DTR stays up). Connect: a new line (the old one is closed)."
+  live ? "Apply: speed, framing and flow on the open port now (DTR stays up). Connect: a new line (the old one is closed)."
     : "A new line for this terminal (the old one is closed).");
   if (!v) return;
+  const baud = checkSpeed(v.baud);
   if (live && v.button === "apply") {
-    const r = await act(t.id, "line", { baud: Number(v.baud), framing: v.framing, flow: v.flow });
+    const r = await act(t.id, "line", { baud, framing: v.framing, flow: v.flow });
     toast("line: " + r.line_text, "ok", 3000);
     return;
   }
-  await act(t.id, "connect", { target: v.target, baud: Number(v.baud), framing: v.framing, flow: v.flow, dial: v.dial });
+  await act(t.id, "connect", { target: v.target, baud, framing: v.framing, parity: null, flow: v.flow, dial: v.dial });
+  T.pending.delete(t.id);
+  renderTerminal();
 }
+
+// the Line panel's editor: the connected port's settings changed in place (Apply), or kept for the next Connect
+function lineEditor() {
+  const E = { task: null };
+  E.bits = select(["8", "7", "6", "5"], "8", { id: "le-bits" });
+  E.par = select(PARITIES.map(([k, w]) => [k, w]), "N", { id: "le-par" });
+  E.stop = select(["1", "1.5", "2"], "1", { id: "le-stop" });
+  E.flow = select(FLOWS, "none", { id: "le-flow" });
+  E.speedRow = h("span", { class: "speed" });
+  E.note = h("div", { class: "note", role: "status" });
+  E.apply = h("button", { type: "submit", class: "primary small" }, "Apply");
+  E.form = h("form", { class: "form lineedit", hidden: true, "aria-label": "Line settings", onsubmit: e => {
+    e.preventDefault();
+    applyLine().catch(fail);
+  }, onkeydown: e => { if (e.key === "Escape") { e.preventDefault(); closeLineEditor(); } } },
+  h("label", { for: "le-speed" }, "Speed"), E.speedRow,
+  h("label", { for: "le-bits" }, "Data bits"), E.bits,
+  h("label", { for: "le-par" }, "Parity"), E.par,
+  h("label", { for: "le-stop" }, "Stop bits"), E.stop,
+  h("label", { for: "le-flow" }, "Flow"), E.flow,
+  E.note,
+  h("div", { class: "buttons wide" }, h("button", { type: "button", class: "small", onclick: () => closeLineEditor() }, "Cancel"), E.apply));
+  return E;
+}
+function openLineEditor(t) {
+  const E = T.edit, s = lineNow(t), f = framingOf(s.framing);
+  E.task = t.id;
+  E.speed = speedField(s.baud, "le-speed");
+  E.speedRow.replaceWith(E.speed); E.speedRow = E.speed;
+  E.bits.value = f.bits; E.par.value = f.par; E.stop.value = f.stop; E.flow.value = s.flow;
+  noteLineEditor(t);
+  E.form.hidden = false; T.editBtn.hidden = true;
+  E.speed.firstChild.focus();
+}
+function noteLineEditor(t) {
+  const E = T.edit;
+  const live = liveLine(t);
+  E.note.textContent = live ? "Applies to the open port now (DTR stays up)."
+    : connected(t) ? `This line (${(t.line || {}).type || "?"}) cannot change these while connected: they apply on the next Connect.`
+      : "Not connected: these apply on the next Connect.";
+  E.apply.textContent = live ? "Apply" : "Keep for Connect";
+}
+function closeLineEditor() {
+  T.edit.task = null; T.edit.form.hidden = true; T.editBtn.hidden = false;
+}
+async function applyLine() {
+  const E = T.edit, t = terminalTask();
+  if (!t || t.id !== E.task) { closeLineEditor(); return; }
+  const s = { baud: String(checkSpeed(E.speed.value)), framing: E.bits.value + E.par.value + E.stop.value, flow: E.flow.value };
+  if (liveLine(t)) {
+    const r = await act(t.id, "line", { baud: Number(s.baud), framing: s.framing, flow: s.flow });
+    T.pending.delete(t.id);
+    toast("line: " + r.line_text, "ok", 3000);
+  } else {
+    T.pending.set(t.id, s);
+    toast("kept for the next Connect: " + lineSummary(s), "ok", 3000);
+  }
+  closeLineEditor();
+  renderTerminal();
+}
+async function sendBreak(t) { await act(t.id, "break", { ms: 250 }); toast("BREAK sent", "ok", 2000); }
 
 // a "More" button with a short menu below it: the rarely used commands; a pick, Escape or a click elsewhere closes it
 function moreMenu(items) {
@@ -358,6 +468,7 @@ function buildTerminal(el) {
   api("GET", "/api/codepages").then(r => clear(T.cp, Object.values(r.groups).flat().map(c => h("option", { value: c }, c)))).then(renderTerminal).catch(() => {});
   T.xfer = h("section", { class: "card xfer", "aria-label": "Transfer" });
   T.line = h("dl", { class: "facts mono" });
+  T.edit = lineEditor();
   T.leds = h("div", { class: "leds" });
   T.checks = {};
   const chk = (key, label, action, arg) => {
@@ -374,7 +485,7 @@ function buildTerminal(el) {
     h("button", { type: "button", class: "primary", onclick: run(uploadDialog) }, "Upload"),
     h("button", { type: "button", onclick: run(downloadDialog) }, "Download"),
     moreMenu([["Kermit server…", run(kermitDialog)], ["Host mode…", run(hostDialog)],
-      ["Send BREAK", run(async t => { await act(t.id, "break", { ms: 250 }); toast("BREAK sent", "ok", 2000); })]]),
+      ["Send BREAK", run(sendBreak)]]),
     h("div", { class: "grow" }),
     h("button", { type: "button", class: "small", title: "Copy the screen as text", onclick: run(async t => {
       const r = await act(t.id, "text", { scrollback: false });
@@ -388,7 +499,11 @@ function buildTerminal(el) {
       keyBar(tt, [...FKEYS, ["Ctrl+C", { text: "\x03" }], ["Ctrl+X", { text: "\x18" }], ["Ctrl+Z", { text: "\x1a" }], ["Esc", "esc"], ["Shift+Tab", "backtab"]]),
       T.xfer),
     h("aside", { class: "side", "aria-label": "Line" },
-      h("section", { class: "card" }, h("h2", {}, "Line"), T.line),
+      h("section", { class: "card" },
+        h("div", { class: "card-head" }, h("h2", {}, "Line"), h("div", { class: "grow" }),
+          T.breakBtn = h("button", { type: "button", class: "small", title: "Send a BREAK (250 ms) on the line", onclick: run(sendBreak) }, "Send BREAK"),
+          T.editBtn = h("button", { type: "button", class: "small", title: "Speed, framing and flow of this line", onclick: run(openLineEditor) }, "Edit")),
+        T.line, T.edit.form),
       h("section", { class: "card" }, h("h2", {}, "Status lines"), T.leds),
       h("section", { class: "card xfer" }, h("h2", {}, "Session"),
         chk("auto", "Auto ZMODEM / Kermit", "auto"), chk("capture", "Capture to file", "capture"), chk("ice", "iCE colours", "ice"),
@@ -420,9 +535,16 @@ function renderTerminal() {
   T.checks.capture.checked = !!t.capture;
   clear(T.capLink, t.capture ? h("a", { href: fileUrl(t.capture) }, "capture file") : null);
   const ln = t.line || {};
-  const facts = [["Line", t.line_text || t.params.target || "none"], ["State", t.state + (t.busy ? " (" + (t.busy.protocol || t.busy.kind || "busy") + ")" : "")],
+  // the line's text opens its editor too
+  const lineBtn = h("button", { type: "button", class: "flat linetext", title: "Change speed, framing and flow",
+    onclick: () => { const c = terminalTask(); if (c) openLineEditor(c); } }, t.line_text || t.params.target || "none");
+  const next = !liveLine(t) && T.pending.has(t.id) ? lineSummary(T.pending.get(t.id)) : "";
+  const facts = [["Line", lineBtn], ["Next Connect", next], ["State", t.state + (t.busy ? " (" + (t.busy.protocol || t.busy.kind || "busy") + ")" : "")],
     ["Number", ln.number || ""], ["Modem", ln.connect || ""], ["Since", t.created ? new Date(t.created * 1000).toLocaleTimeString() : ""]].filter(x => x[1]);
   clear(T.line, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+  if (T.edit.task !== null && T.edit.task !== t.id) closeLineEditor();
+  else if (T.edit.task !== null) noteLineEditor(t);
+  T.breakBtn.disabled = !connected(t);
   renderLeds(t);
   renderXfer(t);
 }

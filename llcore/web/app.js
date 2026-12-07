@@ -133,11 +133,13 @@ export function dialog(title, body, buttons) {
 }
 export async function ask(title, fields, ok = "OK", intro) {
   // fields: [{key, label, type: text|password|number|check|select|textarea, value, options, hint}] -> {key: value} | null
+  // (or {key, label, el}: a ready control with a value, its first control's id "f-" + key)
   // ok: the button's text, or buttons [{text, value, primary}] after Cancel: then the answer has button: its value
   const inputs = {};
   const rows = fields.map(f => {
     let el;
-    if (f.type === "check") el = h("input", { type: "checkbox", checked: !!f.value, id: "f-" + f.key });
+    if (f.el) el = f.el;
+    else if (f.type === "check") el = h("input", { type: "checkbox", checked: !!f.value, id: "f-" + f.key });
     else if (f.type === "select") el = select(f.options, f.value, { id: "f-" + f.key });
     else if (f.type === "textarea") el = h("textarea", { id: "f-" + f.key, value: f.value ?? "" });
     else el = h("input", { type: f.type || "text", id: "f-" + f.key, value: f.value ?? "", autocomplete: "off", list: f.list });
