@@ -278,11 +278,23 @@ async function hostDialog(t) {
     listen: v.how === "listen" ? Number(v.listen) : undefined, answer: v.how === "ring" ? "ring" : undefined });
 }
 async function reconnectDialog(t) {
-  const p = t.params;
-  const v = await ask("Line", [{ key: "target", label: "Line", value: p.target }, { key: "baud", label: "Baud", value: String(p.baud) },
-    { key: "framing", label: "Framing", value: p.framing }, { key: "flow", label: "Flow", type: "select", options: FLOWS, value: p.flow },
-    { key: "dial", label: "Dial", value: "" }], "Connect", "A new line for this terminal (the old one is closed).");
+  const p = t.params, ln = t.line || {};
+  // a connected serial port: its settings change live (Apply, the values as the port has them); else on Connect
+  const live = ["connected", "busy"].includes(t.state) && ["serial", "rfc2217"].includes(ln.type);
+  const now = live ? { baud: String(ln.baud), framing: `${ln.data_bits}${(ln.parity || "none")[0].toUpperCase()}${ln.stop_bits}`, flow: ln.flow || "none" }
+    : { baud: String(p.baud), framing: p.framing, flow: p.flow };
+  const v = await ask("Line", [{ key: "target", label: "Line", value: p.target }, { key: "baud", label: "Baud", value: now.baud },
+    { key: "framing", label: "Framing", value: now.framing }, { key: "flow", label: "Flow", type: "select", options: FLOWS, value: now.flow },
+    { key: "dial", label: "Dial", value: "" }],
+  live ? [{ text: "Connect", value: "connect" }, { text: "Apply", value: "apply", primary: true }] : "Connect",
+  live ? "Apply: baud, framing and flow on the open port now (DTR stays up). Connect: a new line (the old one is closed)."
+    : "A new line for this terminal (the old one is closed).");
   if (!v) return;
+  if (live && v.button === "apply") {
+    const r = await act(t.id, "line", { baud: Number(v.baud), framing: v.framing, flow: v.flow });
+    toast("line: " + r.line_text, "ok", 3000);
+    return;
+  }
   await act(t.id, "connect", { target: v.target, baud: Number(v.baud), framing: v.framing, flow: v.flow, dial: v.dial });
 }
 

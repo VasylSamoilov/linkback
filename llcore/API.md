@@ -126,6 +126,7 @@ held by CTS / DSR low), `stalled` (the driver's XON/XOFF and the queue not drain
 | `clear`, `hangup`, `cancel` | |
 | `dial` | `number`, `prefix?` |
 | `connect` | `target`, `baud`, `framing`, `flow`, `parity`, `init`, `dial`: a new line |
+| `line` | `baud`, `framing`, `parity`, `flow` (any of them): new settings on the connected serial port at once (the port stays open, DTR up; a flow control switched off releases output it held) -> `{line, line_text}` as the port has them now; a `line-settings` event; 409 when not connected, on a line that cannot change live (Telnet, exec, DOSBox, socket://) and for both flow controls on rfc2217:// |
 | `lines` | `rts`, `dtr` (serial lines); `resume: true` sends on after DC3 without DC1 (our XON/XOFF only) |
 | `upload` | `protocol`, `files` (names uploaded to `/api/uploads/<task>/` or absolute paths), `text?` |
 | `download` | `protocol`, `dest?`, `name?` (XMODEM/ASCII), `text?` |

@@ -7,6 +7,7 @@ the transfer log), a retroterm session on exec: with sz (auto-download events, t
 rz (the "which files?" prompt answered with an uploaded file), and a reattach snapshot."""
 import json
 import os
+import select
 import shlex
 import shutil
 import tempfile
@@ -471,6 +472,75 @@ class Terminal(CoreCase):
         self.c.delete("/api/tasks/%d" % tid)
         self.wait_state(tid, ("closed",))
         self.assertEqual(escaped, [])
+
+    def test_line_settings_live(self):
+        """The line action on a connected serial port (a pty): RTS/CTS+XON/XOFF with our output held by
+        XOFF in the driver, switched to no flow: the held keys go out without a reconnect, the port's
+        termios has CRTSCTS, IXON and IXOFF cleared, the snapshot says "no flow"; the baud read back;
+        lines that cannot change live and bad values refused."""
+        import termios
+        import tty
+        master, slave = os.openpty()
+        tty.setraw(master)
+        tty.setraw(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        tid = self.c.post("/api/tasks", {"type": "terminal", "target": os.ttyname(slave), "baud": 9600,
+                                         "flow": "rtscts+xonxoff"})["task"]["id"]
+        self.wait_state(tid, ("connected",), 20)
+        task = self.core.tasks[tid]
+        conn = task.term.conn
+        iflag, _, cflag = termios.tcgetattr(slave)[:3]
+        self.assertTrue(cflag & termios.CRTSCTS and iflag & termios.IXON and iflag & termios.IXOFF)
+
+        def received(want, timeout=5):
+            got, end = b"", time.monotonic() + timeout
+            while want not in got and time.monotonic() < end:
+                r, _, _ = select.select([master], [], [], 0.05)
+                if r:
+                    got += os.read(master, 4096)
+            return got
+        os.write(master, b"\x13")                  # XOFF: the driver holds what we send
+        time.sleep(0.2)
+        # a pty has no room while stopped, so the write waits (a UART's queue would take it): its own thread
+        keys = threading.Thread(target=self.c.act, args=(tid, "keys"), kwargs={"text": "held keys"}, daemon=True)
+        keys.start()
+        self.assertNotIn(b"held keys", received(b"held keys", 0.5))
+        r = self.c.act(tid, "line", flow="none", baud=19200)
+        self.assertEqual((r["line"]["flow"], r["line"]["baud"]), ("none", 19200))
+        self.assertIn(b"held keys", received(b"held keys"))
+        keys.join(10)
+        self.assertFalse(keys.is_alive())
+        iflag, _, cflag, _, ispeed = termios.tcgetattr(slave)[:5]
+        self.assertEqual((cflag & termios.CRTSCTS, iflag & (termios.IXON | termios.IXOFF)), (0, 0))
+        self.assertEqual(ispeed, termios.B19200)
+        self.assertIs(task.term.conn, conn)        # the same open port
+        snap = self.task(tid)
+        self.assertEqual(snap["line_text"], "%s · 19200 8N1 · no flow" % os.ttyname(slave))
+        self.assertEqual((snap["params"]["flow"], snap["params"]["baud"]), ("none", 19200))
+        self.assertTrue(any(e["kind"] == "line-settings" for e in self.events(tid)))
+        n = task.io[0]
+        os.write(master, b"after the change\r\n")
+        until(lambda: task.io[0] >= n + 18, 10, "data in")
+        self.c.act(tid, "keys", text="more")
+        self.assertIn(b"more", received(b"more"))
+        r = self.c.act(tid, "line", framing="8N2")
+        self.assertEqual((r["line"]["data_bits"], r["line"]["stop_bits"]), (8, 2))
+        self.assertTrue(termios.tcgetattr(slave)[2] & termios.CSTOPB)
+        # a pty takes no parity: refused by the port, everything as it was
+        for bad, status in (({"framing": "9X1"}, 400), ({"flow": "sideways"}, 400), ({"framing": "7E1"}, 409)):
+            with self.assertRaises(ClientError) as e:
+                self.c.act(tid, "line", **bad)
+            self.assertEqual(e.exception.status, status)
+        self.assertEqual(self.task(tid)["line_text"], "%s · 19200 8N2 · no flow" % os.ttyname(slave))
+        self.assertTrue(termios.tcgetattr(slave)[2] & termios.CSTOPB)
+        self.c.delete("/api/tasks/%d" % tid)
+        t = self.c.post("/api/tasks", {"type": "terminal", "target": "exec:cat"})["task"]
+        self.wait_state(t["id"], ("connected",), 20)
+        with self.assertRaises(ClientError) as e:
+            self.c.act(t["id"], "line", flow="none")
+        self.assertEqual(e.exception.status, 409)
+        self.c.delete("/api/tasks/%d" % t["id"])
 
     def test_session_look(self):
         """The look is the session's: from a phonebook entry's look=, changed by the look action for every

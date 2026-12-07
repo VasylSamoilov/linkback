@@ -1057,6 +1057,44 @@ class TerminalTask(Task):
         threading.Thread(target=self._open, args=(p,), daemon=True, name="core-term-open").start()
         return {}
 
+    def do_line(self, a):
+        """New line settings (baud, framing, parity, flow) on the connected serial line, at once: the port
+        stays open, DTR up. -> the line as the port reads it back."""
+        from retroterm.connection import SerialConnection, framing_with_parity
+        conn = self.term.conn
+        if conn is None:
+            raise ApiError(409, "not connected: the line settings apply on Connect")
+        info = conn.line_info() if hasattr(conn, "line_info") else {}
+        if not isinstance(conn, SerialConnection) or info.get("type") not in ("serial", "rfc2217"):
+            raise ApiError(409, "this line (%s) cannot change its settings while connected: Connect with the "
+                           "new ones" % (info.get("type") or "?"))
+        try:
+            baud = int(a["baud"]) if a.get("baud") else None
+            framing = a.get("framing") or None
+            if a.get("parity"):
+                framing = framing_with_parity(framing or "%d%s%g" % (conn.bits, conn.parity[0].upper(), conn.stop),
+                                              a["parity"])
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        flow = _flow(a["flow"]) if a.get("flow") else None
+        if flow and info.get("type") == "rfc2217" and all(flow_parts(flow)):
+            raise ApiError(409, "an RFC 2217 port takes one flow control, RTS/CTS or DSR/DTR or XON/XOFF, not both")
+        try:
+            conn.reconfigure(baud, framing, flow)
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        except (OSError, ConnectionError) as e:
+            raise ApiError(409, "the line: %s" % e)
+        info = self.term.line_info()
+        text = line_text(info)
+        self.params.update(baud=info.get("baud") or self.params["baud"], flow=info.get("flow") or "none",
+                           framing="%d%s%g" % (conn.bits, conn.parity[0].upper(), conn.stop), parity=None)
+        self.event("line-settings", line=jsonable(info), text=text)
+        self.term.set_message("line: " + text)
+        self.flow_key, self.io_time, self.lines_time = None, 0, 0      # the next tick sends lights and flow
+        self.core.task_changed(self)
+        return {"line": jsonable(info), "line_text": text}
+
     def do_lines(self, a):
         if a.get("resume"):
             # our XON/XOFF paused by XOFF: send on without XON (a driver's XON/XOFF cannot be told)

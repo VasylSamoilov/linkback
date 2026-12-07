@@ -198,7 +198,7 @@ class SerialConnection(Connection):
         small pieces so a drop holds the rest (the driver's queue may still empty what it has)."""
         view = memoryview(data)
         while view:
-            while not self.ser.dsr:
+            while flow_parts(self.flow)[0] == "dsrdtr" and not self.ser.dsr:     # flow changed live: no wait
                 if self.closed:
                     raise ConnectionError("line closed")
                 time.sleep(0.01)
@@ -229,27 +229,48 @@ class SerialConnection(Connection):
 
     def reconfigure(self, baud=None, framing=None, flow=None):
         """New line parameters on the open port (pyserial applies them at once; DTR stays up, so a
-        modem call is kept)."""
+        modem call is kept). Everything is checked before anything is applied (ValueError). A flow
+        control switched off is off at once: the driver's RTS/CTS and XON/XOFF (output held by them goes
+        on), our DSR/DTR wait, a transfer's XON/XOFF suspension."""
+        m = FRAMING.match(framing) if framing else None
+        if framing and not m:
+            raise ValueError(f"framing {framing!r}: give e.g. 8N1, 7E1")
+        flow = parse_flow(flow) if flow else None
+        if flow and self.target.startswith("rfc2217://") and all(flow_parts(flow)):
+            raise ValueError("an RFC 2217 port takes one flow control, %s or XON/XOFF, not both (pyserial's "
+                             "rfc2217 client refuses them together)" % flow_label(flow_parts(flow)[0]))
         with self.lock:
-            self._reconfigure(baud, framing, flow)
+            if self.closed:
+                raise ConnectionError("line closed")
+            saved = self.ser.get_settings()
+            ours = self.bits, self.parity, self.stop, self.flow, self.suspended
+            try:
+                self._reconfigure(baud, m, flow)
+            except Exception as e:
+                self.bits, self.parity, self.stop, self.flow, self.suspended = ours
+                try:
+                    self.ser.apply_settings(saved)      # the port refused one: all as they were
+                except Exception:                   # noqa: BLE001 - the first error is the news
+                    pass
+                if isinstance(e, (OSError, ValueError, ConnectionError)):
+                    raise
+                raise OSError("the port refused the settings: %s" % e) from e     # termios.error
 
-    def _reconfigure(self, baud, framing, flow):
+    def _reconfigure(self, baud, m, flow):
         import serial
         if baud:
             self.ser.baudrate = int(baud)
-        if framing:
-            m = FRAMING.match(framing)
-            if not m:
-                raise ValueError(f"framing {framing!r}: give e.g. 8N1, 7E1")
-            self.bits, parity, self.stop = int(m.group(1)), m.group(2).upper(), float(m.group(3))
-            self.parity = PARITY_LETTER[parity]
-            self.ser.bytesize, self.ser.parity = self.bits, parity
-            self.ser.stopbits = self.stop if self.stop != 1.5 else serial.STOPBITS_ONE_POINT_FIVE
+        if m:
+            bits, parity, stop = int(m.group(1)), m.group(2).upper(), float(m.group(3))
+            self.ser.bytesize, self.ser.parity = bits, parity
+            self.ser.stopbits = stop if stop != 1.5 else serial.STOPBITS_ONE_POINT_FIVE
+            self.bits, self.parity, self.stop = bits, PARITY_LETTER[parity], stop
         if flow:
-            self.flow = parse_flow(flow)
-            hw, soft = flow_parts(self.flow) if self.uart else (None, False)
-            self.ser.rtscts, self.ser.xonxoff, self.ser.dsrdtr = hw == "rtscts", soft and not self.suspended, \
+            hw, soft = flow_parts(flow) if self.uart else (None, False)
+            suspended = self.suspended and soft
+            self.ser.rtscts, self.ser.xonxoff, self.ser.dsrdtr = hw == "rtscts", soft and not suspended, \
                 hw == "dsrdtr"
+            self.flow, self.suspended = flow, bool(suspended)
         self.name = "%s %d %d%s%g" % (self.target, self.ser.baudrate, self.bits, LETTER[self.parity], self.stop) + \
             (f" {self.flow}" if self.flow != "none" else "")
 

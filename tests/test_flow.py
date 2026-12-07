@@ -172,6 +172,54 @@ class Driver(unittest.TestCase):
         t.join(2)
         self.assertEqual(c.ser.out, b"x" * 40)
 
+    def test_flow_off_live(self):
+        """reconfigure(flow="none") on the open port: the driver's RTS/CTS, XON/XOFF and DSR/DTR all off, a
+        transfer's XON/XOFF suspension gone, a write waiting for DSR goes on; a refused setting changes
+        nothing."""
+        from retroterm.connection import SerialConnection
+
+        class Ser(FakeSerial):
+            baudrate, rtscts, xonxoff, dsrdtr, refuse = 19200, False, True, True, False
+
+            def __init__(self):
+                super().__init__(dsr=False)
+                self.out = b""
+
+            def write(self, data):
+                self.out += bytes(data)
+                return len(data)
+
+            def get_settings(self):
+                return {k: getattr(self, k) for k in ("baudrate", "rtscts", "xonxoff", "dsrdtr")}
+
+            def apply_settings(self, d):
+                self.__dict__.update(d)
+
+            def __setattr__(self, k, v):
+                if k == "baudrate" and self.refuse:
+                    raise OSError("refused")
+                object.__setattr__(self, k, v)
+        c = object.__new__(SerialConnection)
+        c.ser, c.uart, c.flow, c.writing, c.suspended = Ser(), True, "dsrdtr+xonxoff", 0, False
+        c.lock, c.wlock, c.closed = threading.Lock(), threading.Lock(), False
+        c.target, c.bits, c.parity, c.stop = "/dev/ttyS9", 8, "none", 1.0
+        self.assertTrue(c.flow_suspend(True))
+        t = threading.Thread(target=c.write, args=(b"x" * 40,))
+        t.start()
+        time.sleep(0.2)
+        self.assertEqual(c.ser.out, b"")                        # held: DSR low
+        c.reconfigure(flow="none")
+        t.join(2)
+        self.assertEqual(c.ser.out, b"x" * 40)
+        self.assertEqual((c.ser.rtscts, c.ser.xonxoff, c.ser.dsrdtr, c.suspended, c.flow),
+                         (False, False, False, False, "none"))
+        st = flow.FlowMonitor().poll(c)
+        self.assertEqual((st["flow"], st["hw"], st["soft"], st["held"], st["suspended"]), ("none", None, None, False, False))
+        c.ser.refuse = True
+        with self.assertRaises(OSError):
+            c.reconfigure(baud=9600, flow="rtscts")
+        self.assertEqual((c.ser.rtscts, c.ser.baudrate, c.flow), (False, 19200, "none"))
+
     def test_keys_wait_without_blocking_the_window(self):
         from dosscreen.model import Screen
         from retroterm.terminal import Terminal
