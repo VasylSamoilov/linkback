@@ -13,6 +13,7 @@ const KINDS = [
   ["winpeer", "LapLink for Windows 6.0 peer: files and chat"],
   ["tcport", "Total Commander port connection: browse its PC"],
   ["tcport-serve", "Total Commander port connection: serve our folders to it"],
+  ["zaurus", "Sharp Zaurus PC Link (ZR-5000/5800): files"],
   ["terminal", "Terminal (retroterm): serial, modem, Telnet, DOSBox, exec"],
 ];
 const FIELDS = {
@@ -21,6 +22,7 @@ const FIELDS = {
   winpeer: ["port", "speed", "codepage", "user", "password", "name", "compress"],
   tcport: ["port", "codepage", "short"],
   "tcport-serve": ["port", "codepage", "folders"],
+  zaurus: ["port", "password", "wake", "names_only", "codepage"],
   terminal: ["target", "baud", "framing", "parity", "flow", "emulation", "tcodepage", "init", "dial", "transfer_mode", "auto", "ice", "echo"],
 };
 const HINTS = {
@@ -29,6 +31,7 @@ const HINTS = {
   winpeer: "On the PC: LapLink for Windows, its COM port as a Cable port.",
   tcport: "On the PC: Total Commander, Net › Port connection, as Server.",
   "tcport-serve": "On the PC: Total Commander, Net › Port connection, as Client.",
+  zaurus: "On the Zaurus: PC Link mode; a serial port at 9600 8O1. Sizes are asked file by file, which takes a while on a full Zaurus.",
   terminal: "A serial port (/dev/ttyUSB0), a modem's port with a number to dial, telnet:HOST:PORT, dosbox:HOST:PORT, exec:COMMAND, rfc2217://HOST:PORT.",
 };
 let root = null, f = {}, ports = null, cps = {}, serveRows = [], printerRows = [];
@@ -104,6 +107,8 @@ async function fill() {
     if (k === "name") add(k, "Our name", input(k, last.name || "LINUX"));
     if (k === "compress") add(k, "Compress copies (LZS)", check(k, last.compress ?? true));
     if (k === "short") add(k, "Ask for 8.3 names", check(k, last.short));
+    if (k === "wake") add(k, "Send the wake sequence first", check(k, last.wake), "not needed when the Zaurus is in PC Link mode already");
+    if (k === "names_only") add(k, "Names only", check(k, last.names_only), "listings without sizes: faster");
     if (k === "serve" || k === "folders") {
       serveRows = (last.serve || []).map(x => [...x]);
       printerRows = (last.printers || []).map(x => [String(Number(x[0]) + 1), x[1]]);
@@ -152,7 +157,7 @@ async function start() {
   } else {
     if (!v.port || !v.port.trim()) throw new Error("give the port");
     body = { type: "laplink", kind: kind.replace("-serve", ""), port: v.port.trim(), codepage: v.codepage };
-    for (const k of ["speed", "user", "password", "name", "compress", "short", "read_only"]) if (k in v) body[k] = v[k];
+    for (const k of ["speed", "user", "password", "name", "compress", "short", "read_only", "wake", "names_only"]) if (k in v) body[k] = v[k];
     const serve = serveRows.filter(r => r[0] && r[1]);
     if (kind === "tcport-serve" || v.serve_on) {
       body.role = "serve";
@@ -227,7 +232,7 @@ async function renderHistory() {
     const p = Object.assign({}, t.params);
     if (t.kind === "terminal") { await api("POST", "/api/tasks", Object.assign(p, { type: "terminal", dial: p.dial || "" })).then(x => { choose(x.task); go("terminal"); }); return; }
     const body = Object.assign({ type: "laplink" }, p);
-    if (["llra", "ll6", "winpeer"].includes(p.kind)) {
+    if (["llra", "ll6", "winpeer", "zaurus"].includes(p.kind)) {
       const v = await ask("Connect again", [{ key: "password", label: "Password", type: "password", value: "" }], "Connect", `${t.title}: the password is not stored.`);
       if (!v) return;
       body.password = v.password;

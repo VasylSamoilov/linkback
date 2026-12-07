@@ -55,16 +55,22 @@ later as an `op` message on the websocket.
 
 ### LapLink (`type: laplink`)
 
-Start: `kind` (`llra`, `ll6`, `winpeer`, `tcport`), `port` (a serial port, `dosbox:HOST:PORT`,
+Start: `kind` (`llra`, `ll6`, `winpeer`, `tcport`, `zaurus`), `port` (a serial port, `dosbox:HOST:PORT`,
 `parport:/dev/parport0`, `lpt:0x378`), `speed`, `codepage` (remote names), `password`, `user`, `name` (ours),
 `compress`, `timeout`; `serve: [[letter, folder]]`, `printers: [[lpt 0-2, target]]`, `read_only` (LLRA
 server mode: the palmtop gets our folders and printers while connected); `role: serve` with `tcport`: our
 folders for Total Commander as Client; `short` (tcport: 8.3 names); `look` (`ll6`: `vga`, `vga-cp` or `ega`,
-the look the pages draw the DOS screen in; `""` each page's own).
+the look the pages draw the DOS screen in; `""` each page's own); `wake` and `names_only` (`zaurus`: the wake
+sequence first; listings without sizes, each of which costs a request).
+
+`zaurus` (Sharp Zaurus PC Link, a serial port at 9600 8O1): drives `S1` (root `S1:\`) and `S2` (the memory
+card, listed when there is one), with free space; no folders, no rename (`mkdir` and `rename` fail with a
+message); a listing's sizes are asked file by file and kept for the session; no dates or attributes.
 
 Task fields: `peer`, `line` (the link's own text, `115200 baud`), `line_info` (as a terminal's `line`: LLRA
 `flow none` + `wiring "3-wire, no handshake lines"`; LapLink 6 `flow rtscts` + `wiring "DTR→DCD (the host
-starts on carrier)"`; the Windows peer `flow rtscts`; tcport and the LLRA cable `type parallel, mode 4-bit`), `line_text`, `flow` (the flow state as
+starts on carrier)"`; the Windows peer `flow rtscts`; the Zaurus `9600, parity odd, flow none` + the same
+wiring as LLRA; tcport and the LLRA cable `type parallel, mode 4-bit`), `line_text`, `flow` (the flow state as
 for terminals: RTS/CTS links show "TX held (CTS low)"),
 `caps` (`attrib`, `free`, `resume`, `md5`, `print`, `chat`, `compress_live`,
 `cancel_mid_file`), `files` (false for the remote screen and serving), `compress`, `codepages`, `error`,

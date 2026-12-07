@@ -1,8 +1,8 @@
 # Protocol documents
 
-These documents describe the wire protocols of several old PC and palmtop file-transfer and remote-control programs, as interoperability documentation: frames, fields, byte layouts, checksums, timing, handshakes, state machines and the quirks a compatible implementation must match.
+These documents describe the wire protocols of several old PC, palmtop and organizer file-transfer and remote-control programs, as interoperability documentation: frames, fields, byte layouts, checksums, timing, handshakes, state machines and the quirks a compatible implementation must match.
 
-**Notice.** This is independent compatibility documentation. It is not affiliated with, authorised or endorsed by Laplink Software or Ghisler Software. LapLink, Total Commander and other product names are trademarks of their respective owners and are used here only to say what the documents are compatible with. The documents are meant for personal use, data recovery and the preservation of old hardware.
+**Notice.** This is independent compatibility documentation. It is not affiliated with, authorised or endorsed by Laplink Software, Ghisler Software or Sharp. LapLink, Total Commander, Zaurus and other product names are trademarks of their respective owners and are used here only to say what the documents are compatible with. The documents are meant for personal use, data recovery and the preservation of old hardware.
 
 ## Documents
 
@@ -15,6 +15,7 @@ These documents describe the wire protocols of several old PC and palmtop file-t
 | [laplink-windows.md](laplink-windows.md) | LapLink for Windows 6.0, 6.0b, 7.5 | Windows "Cable" serial link, service discovery, security header, file transfer service, chat, Windows remote control, 7.5 encryption and TCP/IP |
 | [laplink-windows-compression-60b.md](laplink-windows-compression-60b.md) | LapLink for Windows 6.0, 6.0b | compressed file blocks: RLE, LZS, framings A and B |
 | [totalcmd-portconnect.md](totalcmd-portconnect.md) | Total Commander 6.58 and 11.58 "Port connection" | parallel cable byte layer, frames with an Adler-like sum, text command set (USB cables out of scope) |
+| [zaurus-pclink.md](zaurus-pclink.md) | Sharp Zaurus ZR-5000 / ZR-5800 PC Link | serial line, packets with a 16-bit sum, ENQ/SYN block handshake, streams, stopping a stream, session and password, file commands, status, reply strings |
 
 ## How to read them
 

@@ -13,6 +13,8 @@ linkback is written in Python. It is compatible with:
   and chat;
 - **Total Commander's "Port connection"** (direct parallel cable): browse and copy files on a PC that runs
   it, or serve folders to it;
+- the **Sharp Zaurus ZR-5000 / ZR-5800 PC Link** (serial cable): list, copy and delete files on the
+  organizer and see its free memory;
 - serial terminals, modems, BBSes and the palmtop's own Datacomm, with **retroterm**, a terminal program
   with XMODEM, YMODEM, ZMODEM, Kermit, SEAlink and ASCII transfers, a Kermit server, host mode, and ANSI,
   VT52/100/220/320, Heath-19, TeleVideo, Wyse, ADM, Prestel, Minitel and Tektronix 4010 emulations.
@@ -20,7 +22,7 @@ linkback is written in Python. It is compatible with:
 On top of the protocol code there are a **headless core** with a REST API and a **web interface**
 (`llcore`), and **Tk windows**: the two-pane file window (`linkback`), the remote screen and the terminal.
 
-It does not include, and does not need, any LapLink, Total Commander or Microsoft program on the modern
+It does not include, and does not need, any LapLink, Total Commander, Sharp or Microsoft program on the modern
 side; the old machine runs its own original program. The bitmap fonts it ships for drawing the old
 screens are listed with their origins in [NOTICE](NOTICE).
 
@@ -28,9 +30,9 @@ screens are listed with their origins in [NOTICE](NOTICE).
 
 linkback is an independent personal project, made for preserving and recovering data from old hardware
 and software. It is not affiliated with, endorsed by, or supported by Laplink Software, Ghisler Software,
-HP, Microsoft or any other company, and it contains none of their program code (the fonts it ships are
+HP, Sharp, Microsoft or any other company, and it contains none of their program code (the fonts it ships are
 described in [NOTICE](NOTICE)). Compatibility comes from
-observing how the original programs behave. LapLink, Total Commander, HP 200LX and the other product names
+observing how the original programs behave. LapLink, Total Commander, HP 200LX, Zaurus and the other product names
 are trademarks of their owners and are used here only to say what linkback is compatible with.
 
 It is not production-grade software: it is not meant for commercial use or for anything critical, and it
@@ -39,7 +41,7 @@ job. Keep backups of the originals, and work on copies.
 
 ## Status
 
-**Not yet tested on real hardware.** What has been tested:
+**Not yet tested on real hardware**, except the Zaurus PC Link. What has been tested:
 
 | part | tested against |
 |---|---|
@@ -48,6 +50,7 @@ job. Keep backups of the originals, and work on copies.
 | LapLink 6 DOS remote-control host | our own peers; the original host in DOSBox-X |
 | LapLink for Windows 6.0b Cable link, file transfer, chat | our own peers; the original program on Windows 95 in an emulator |
 | Total Commander port connection | our own client and server and a scripted peer on a simulated cable only |
+| Sharp Zaurus PC Link | a simulated Zaurus; a ZR-5800 on a real serial cable (status, listing with and without sizes, get, put, delete, a stopped get, the size probe) |
 | retroterm transfers | our own implementations, lrzsz (sz/rz/sx/rx/sb/rb) and C-Kermit, on pseudo-terminals |
 
 Real serial ports should behave like the emulated ones; the parallel-cable modes most likely need timing
@@ -127,12 +130,35 @@ In Total Commander: Net > Port connection, LPT, Server (or Client). Then:
 `python3 -m tcport -p PORT help` lists the commands. TC 6.58 names files in the PC's Windows ANSI
 codepage (`--codepage cp1252`, `cp1251` ...); TC 11.x on NT also offers UTF-8.
 
+### Sharp Zaurus ZR-5000 / ZR-5800: PC Link (`pclink`)
+
+On the Zaurus: PC Link mode (the serial cable; 9600 baud, 8 data bits, odd parity, no flow control). Then:
+
+    python3 -m pclink -p /dev/ttyUSB0 status
+    python3 -m pclink -p /dev/ttyUSB0 dir                    (names and sizes)
+    python3 -m pclink -p /dev/ttyUSB0 dir --names-only       (names only: one request)
+    python3 -m pclink -p /dev/ttyUSB0 get MEMO.TXT .
+    python3 -m pclink -p /dev/ttyUSB0 put memo.txt MEMO.TXT
+    python3 -m pclink -p /dev/ttyUSB0 del MEMO.TXT
+    python3 -m pclink -p /dev/ttyUSB0 --drive S2: dir \; size BIG.DAT
+    python3 -m pclink -p /dev/ttyUSB0 quit                   (ends PC Link mode on the Zaurus)
+
+`python3 -m pclink help` lists the commands; several can be given in one call, separated by `\;`. The
+drives are `S1:` (the unit) and `S2:` (the memory card); the Zaurus keeps its files flat, with no folders.
+PC Link mode stays on after each call; only `quit` (and Disconnect in the windows and the core) ends it.
+`--password` unlocks a locked Zaurus (ASCII only). `--wake` sends the wake sequence first; it is not
+needed when the Zaurus is in PC Link mode already. The Zaurus lists names only, so `dir` asks for each
+size by starting a copy and stopping it after the first block: a few seconds per larger file
+(`--names-only` skips it). Ctrl-C stops a copy at the next block; a stopped `put` leaves no file on the
+Zaurus. `--codepage` (default `cp437`) reads the names; letters beyond ASCII may show wrong. `-v` writes
+every byte on the line to stderr.
+
 ### The two-pane window (`linkback`)
 
     python3 -m linkback
     python3 -m linkback --kind llra -p /dev/ttyUSB0 --codepage hp200lx-cp437
 
-Two panes, this computer and the peer (any of the four kinds above); drag files from one pane to the
+Two panes, this computer and the peer (any of the five kinds above); drag files from one pane to the
 other to copy them. LapLink 6's remote screen opens in a window of its own, with a Look picker (VGA,
 VGA + DOS codepage or EGA) on its key bar that is remembered for the next time. Needs Tk.
 
@@ -206,7 +232,8 @@ the palmtop sets from your own palmtop's ROM image and KEYBEZ kit files (steps i
 
 The protocols linkback speaks are described in [docs/protocols/](docs/protocols/README.md): LapLink
 Remote Access 2.11 (serial and parallel), LapLink 6's link, session and remote-control layers, LapLink
-for Windows' Cable link, file transfer, chat and compression, and Total Commander's port connection.
+for Windows' Cable link, file transfer, chat and compression, Total Commander's port connection, and
+the Sharp Zaurus PC Link.
 
 ## Tests
 
@@ -223,6 +250,7 @@ are skipped otherwise). A full run takes several minutes.
 | `llra/` | LapLink Remote Access 2.11 client and server, serial and parallel; codepages |
 | `ll6/` | LapLink 6 DOS remote control; LapLink for Windows Cable link, file transfer, chat |
 | `tcport/` | Total Commander's port connection, client and server |
+| `pclink/` | Sharp Zaurus ZR-5000 / ZR-5800 PC Link file copy |
 | `linkback/` | the two-pane window and its session logic |
 | `retroterm/` | the terminal, its emulations and file transfer protocols |
 | `dosscreen/` | screen model and PC (VGA, VGA + DOS codepage, EGA) / LCD renderers |

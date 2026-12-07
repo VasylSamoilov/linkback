@@ -6,6 +6,7 @@
     LlraFS       a palmtop or DOS PC running LapLink Remote Access 2.11 (llra)
     WinPeerFS    a LapLink for Windows 6.0 peer (ll6.winpeer, ll6.ft), with its chat
     TcFS         a PC running Total Commander's port connection as Server (tcport)
+    ZaurusFS     a Sharp Zaurus ZR-5000/5800 in PC Link mode (pclink)
 and the two connections that are not file browsers:
     Ll6Screen    the console of a PC running LapLink 6's DOS remote-control host (ll6.client)
     TcServe      our folders served to Total Commander (TC is the client; tcport.server)
@@ -27,11 +28,13 @@ from llra.files import A_ARCH, A_DIR, A_HIDDEN, A_LABEL, A_RDONLY, A_SYSTEM, loc
 KINDS = {"llra": "HP 200LX / DOS PC (LapLink Remote Access 2.11)",
          "ll6": "LapLink 6 DOS host (remote control)",
          "winpeer": "LapLink for Windows 6.0 peer",
-         "tcport": "Total Commander port connection"}
-SHORT = {"llra": "LLRA", "ll6": "LapLink 6 DOS", "winpeer": "LapLink for Windows", "tcport": "Total Commander"}
-DEFAULT_CP = {"llra": "cp437", "ll6": "cp437", "winpeer": "cp437", "tcport": "cp1252"}
+         "tcport": "Total Commander port connection",
+         "zaurus": "Sharp Zaurus PC Link (ZR-5000/5800)"}
+SHORT = {"llra": "LLRA", "ll6": "LapLink 6 DOS", "winpeer": "LapLink for Windows", "tcport": "Total Commander",
+         "zaurus": "Zaurus"}
+DEFAULT_CP = {"llra": "cp437", "ll6": "cp437", "winpeer": "cp437", "tcport": "cp1252", "zaurus": "cp437"}
 SPEEDS = {"llra": ("115200", "57600", "38400", "19200"), "ll6": ("115200", "57600", "38400", "19200", "9600"),
-          "winpeer": ("115200", "57600", "38400", "19200", "9600"), "tcport": ()}
+          "winpeer": ("115200", "57600", "38400", "19200", "9600"), "tcport": (), "zaurus": ()}
 
 
 class Cancelled(Exception):
@@ -50,10 +53,11 @@ def codepages(kind):
 
 
 class Params:
-    """What the Connect dialog chose. serve: [(letter, folder)], printers: [(lpt index, target)]."""
+    """What the Connect dialog chose. serve: [(letter, folder)], printers: [(lpt index, target)]. wake and
+    names_only: the Zaurus (the wake sequence first; listings without the sizes, which cost a request each)."""
     FIELDS = dict(kind="llra", port="", speed="115200", codepage="cp437", password="", user="", name="LINUX",
                   compress=True, timeout=60.0, serve=(), printers=(), read_only=False, role="client",
-                  short=False, resume=False)
+                  short=False, resume=False, wake=False, names_only=False)
 
     def __init__(self, **kw):
         for k, v in self.FIELDS.items():
@@ -146,6 +150,11 @@ def open_llra_transport(spec):
 def open_parallel(spec):
     from llra.parport import open_port
     return open_port(spec)
+
+
+def open_pclink_port(spec):
+    from pclink.link import SerialPort
+    return SerialPort(spec)
 
 
 def make_winpeer(p):
@@ -343,8 +352,9 @@ class RemoteFS(FS):
         self.p.codepage = name
 
     # what each link really uses on the wire (retroterm.flow.line_text shows it)
-    FLOW = {"llra": "none", "ll6": "rtscts", "winpeer": "rtscts"}
-    WIRING = {"llra": "3-wire, no handshake lines", "ll6": "DTR→DCD (the host starts on carrier)"}
+    FLOW = {"llra": "none", "ll6": "rtscts", "winpeer": "rtscts", "zaurus": "none"}
+    WIRING = {"llra": "3-wire, no handshake lines", "ll6": "DTR→DCD (the host starts on carrier)",
+              "zaurus": "3-wire, no handshake lines"}
 
     def line_info(self):
         """The line in Connection.line_info()'s terms: LLRA 3-wire with no flow control; LapLink 6 RTS/CTS
@@ -783,6 +793,187 @@ class TcFS(RemoteFS):
             raise e
 
 
+class ZaurusFS(RemoteFS):
+    """A Sharp Zaurus in PC Link mode (pclink). Drives S1: (the unit) and S2: (the memory card, when the
+    status shows one); paths are "S1:\\NAME" here and "S1:NAME" on the wire. The Zaurus keeps its files
+    flat: no folders, and PC Link has no rename. A listing has names only, so each size is asked for with
+    pclink's size probe (unless names_only); sizes are kept for the session and updated by our own copies
+    and deletes (in PC Link mode only the PC changes files)."""
+    kind = "zaurus"
+    caps = frozenset({"free", "cancel_mid_file"})
+    timing = None                       # pclink.link.Timing (tests: shorter waits)
+
+    def open(self):
+        from pclink.client import Client
+        from pclink.link import Link
+        self.sizes = {}
+        self.opened = False
+        self.tp = count_io(open_pclink_port(self.p.port), self.counts, reads=("read",), writes=("write",))
+        try:
+            self.link = Link(self.tp, self.timing)
+            self.c = Client(self.link, self.cp)
+            self.c.open(self.p.password, bool(self.p.wake), self.p.timeout)
+        except BaseException:
+            self.close()
+            raise
+        self.opened = True
+        self.peer = "Zaurus" + (" (unlocked)" if self.c.locked else "")
+        self.line = "9600 8O1"
+        return self
+
+    def close(self):
+        c = getattr(self, "c", None)
+        if c is not None and getattr(self, "opened", False):
+            self.opened = False
+            try:
+                c.close()               # ZRSYST QUIT: the Zaurus leaves PC Link mode
+            except Exception:           # noqa: BLE001 - a dead link must not keep the port open
+                pass
+        tp = getattr(self, "tp", None)
+        if tp is not None:
+            tp.close()
+            self.tp = None
+
+    def set_codepage(self, name):
+        super().set_codepage(name)
+        self.c.cp = self.cp
+
+    def line_info(self):
+        info = super().line_info()
+        if "data_bits" in info:
+            info.update(baud=9600, parity="odd")
+        return info
+
+    # paths: "S1:\\NAME"
+    @staticmethod
+    def split(path):
+        from pclink.client import ZaurusError
+        d, sep, rest = path.partition(":")
+        if not sep or not d:
+            raise ValueError("%s: not a Zaurus path (S1:\\NAME)" % path)
+        name = rest.lstrip("\\/")
+        if "\\" in name or "/" in name:
+            raise ZaurusError("%s: the Zaurus has no folders" % path)
+        return d.upper() + ":", name
+
+    def parent(self, path):
+        p = path.rstrip("\\")
+        return None if p.endswith(":") else p.partition(":")[0] + ":\\"
+
+    def home(self):
+        return "S1:\\"
+
+    def drives(self):
+        from pclink.client import ZaurusError
+        out = []
+        for d in ("S1:", "S2:"):
+            try:
+                st = self.c.status(d)
+            except ZaurusError:
+                if d == "S1:":
+                    out.append(Drive(d))
+                continue
+            if d == "S2:" and st.empty:
+                continue                # no card
+            out.append(Drive(d, st.free))
+        return out
+
+    def free(self, path):
+        from pclink.client import ZaurusError
+        try:
+            return self.c.status(self.split(path)[0]).free
+        except ZaurusError:
+            return None
+
+    def listdir(self, path):
+        from pclink.client import NotFound, ZaurusError
+        drive, name = self.split(path)
+        if name:
+            raise NotADirectoryError("%s: the Zaurus has no folders" % path)
+        names = self.c.dir(drive)
+        here = {(drive, n.upper()) for n in names}
+        for k in [k for k in self.sizes if k[0] == drive and k not in here]:
+            del self.sizes[k]
+        out = []
+        for n in names:
+            key = (drive, n.upper())
+            size = self.sizes.get(key)
+            if size is None and not self.p.names_only:
+                try:
+                    size = self.sizes[key] = self.c.size(n, drive)
+                except NotFound:
+                    continue
+                except ZaurusError:
+                    size = None
+            out.append(Item(n, size or 0, None, 0))
+        return out
+
+    def mkdir(self, path):
+        from pclink.client import ZaurusError
+        raise ZaurusError("the Zaurus has no folders")
+
+    def rmdir(self, path):
+        self.mkdir(path)
+
+    def rename(self, path, new):
+        from pclink.client import ZaurusError
+        raise ZaurusError("PC Link cannot rename a file (copy it and delete the old one)")
+
+    def delete(self, path):
+        drive, name = self.split(path)
+        self.sizes.pop((drive, name.upper()), None)
+        self.c.delete(name, drive)
+
+    def remove(self, path, is_dir):
+        if is_dir:
+            self.mkdir(path)
+        self.delete(path)
+
+    def local_name(self, name):
+        local_name_check(name)
+        return name.lower()             # upper-case names as lower-case Linux names, as for LLRA
+
+    def names_for(self, names):
+        return {v: k for k, v in dos_names(names, self.cp).items()}
+
+    @staticmethod
+    def _step(progress, cancel):
+        def step(done, total):
+            progress(done, total)
+            return not cancel.is_set()  # False: the copy stops at the next block
+        return step
+
+    def get(self, remote, local, progress, cancel, resume=False):
+        from pclink.link import Aborted
+        drive, name = self.split(remote)
+        try:
+            with open(local, "wb") as f:
+                n = self.c.get(name, f, drive, self._step(progress, cancel))
+        except BaseException as e:
+            try:
+                os.remove(local)        # no resume on this link: a part of a file is no use
+            except OSError:
+                pass
+            if isinstance(e, Aborted):
+                raise Cancelled() from None
+            raise
+        self.sizes[(drive, name.upper())] = n
+        return n
+
+    def put(self, local, remote, progress, cancel, resume=False):
+        from pclink.link import Aborted
+        drive, name = self.split(remote)
+        with open(local, "rb") as f:
+            data = f.read()
+        self.sizes.pop((drive, name.upper()), None)
+        try:
+            n = self.c.put(name, data, drive, self._step(progress, cancel))
+        except Aborted:
+            raise Cancelled() from None
+        self.sizes[(drive, name.upper())] = n
+        return n
+
+
 def count_link(link, counts):
     """The TX / RX lights on the parallel cable: frame data both ways."""
     send, receive = link.send, link.receive
@@ -878,4 +1069,5 @@ class TcServe(RemoteFS):
 def make_fs(params):
     if params.kind == "tcport" and params.role == "serve":
         return TcServe(params)
-    return {"llra": LlraFS, "winpeer": WinPeerFS, "tcport": TcFS, "ll6": Ll6Screen}[params.kind](params)
+    return {"llra": LlraFS, "winpeer": WinPeerFS, "tcport": TcFS, "ll6": Ll6Screen,
+            "zaurus": ZaurusFS}[params.kind](params)

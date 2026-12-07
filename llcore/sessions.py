@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
 """The core's tasks: LapLink-compatible sessions (linkback.remote / linkback.tasks: LLRA, the LapLink for
-Windows peer, tcport client and server, the LapLink 6 remote screen) and retroterm terminal sessions.
+Windows peer, tcport client and server, the Sharp Zaurus PC Link, the LapLink 6 remote screen) and retroterm
+terminal sessions.
 
 Every linkback.remote call is in LapLinkTask, so a change there lands in this one class. A task runs in its
 own threads (linkback.tasks' Worker, retroterm's reader); the core's ticker calls tick() a few dozen times a second

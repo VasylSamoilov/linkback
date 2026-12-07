@@ -241,7 +241,7 @@ class Pane(ttk.Frame):
     def _show_drive(self):
         if not self.path or self.fs is None or self.fs.kind == "local":
             return
-        letter = self.path[:1].upper()
+        letter = self.path.partition(":")[0].upper()        # "C", or the Zaurus's "S1"
         d = next((d for d in self.drive_list if d.letter == letter), None)
         if d is None:                   # a drive the peer did not list (or no list): shown all the same
             d = remote.Drive(letter)
@@ -749,7 +749,8 @@ class App:
             self.st_port.configure(text=line_text(fs.line_info()) if hasattr(fs, "line_info") else
                                    "%s · %s" % (self.params.port, fs.line))
             c = fs.compress if w.opened else None
-            self.st_comp.configure(text="no compression" if c is None and self.params.kind in ("tcport", "ll6") else
+            self.st_comp.configure(text="no compression" if c is None and self.params.kind in ("tcport", "ll6", "zaurus")
+                                   else
                                    "LZS on" if c else "LZS off" if c is not None else "")
             if state == "error" and w.error and not self.st_msg.cget("text"):
                 self.message(w.error, error=True)
@@ -1202,7 +1203,8 @@ class App:
     def about(self):
         self.show_text("About linkback", "linkback – A Cable to the Past\nGPL-2.0-or-later.\n\n"
                        "Two-pane file transfer, compatible with LapLink Remote Access 2.11, LapLink 6,\n"
-                       "LapLink for Windows 6.0 and Total Commander's port connection.\n\n"
+                       "LapLink for Windows 6.0, Total Commander's port connection\n"
+                       "and the Sharp Zaurus ZR-5000/5800 PC Link.\n\n"
                        "The window's theme is Sun Valley (sv-ttk 2.6.0) by rdbende, MIT licence\n"
                        "(retroterm/theme/LICENSE).")
 
@@ -1255,7 +1257,8 @@ class App:
             "ll6": "The host's COM port must be set up as a modem with AutoAnswer.",
             "winpeer": "On the PC: LapLink for Windows, its COM port as a Cable port.",
             "tcport": "On the PC: Total Commander, Connect to other PC by cable, %s." % (
-                "Client" if p.role == "serve" else "Server")}[p.kind]))
+                "Client" if p.role == "serve" else "Server"),
+            "zaurus": "On the Zaurus: PC Link mode (9600 baud, the serial cable)."}[p.kind]))
         self.message("connecting…")
         self.worker.open(lambda fs: self._connected(fs), lambda e: self._connect_failed(e))
 

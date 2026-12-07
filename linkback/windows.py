@@ -19,7 +19,10 @@ from .remote import KINDS, SHORT, Params
 FIELDS = {"llra": ("port", "speed", "codepage", "password", "name", "compress", "serve"),
           "ll6": ("port", "speed", "codepage", "user", "password", "name"),
           "winpeer": ("port", "speed", "codepage", "user", "password", "name", "compress"),
-          "tcport": ("port", "codepage", "role", "short")}
+          "tcport": ("port", "codepage", "role", "short"),
+          "zaurus": ("port", "password", "wake", "names_only", "codepage")}
+OPTIONS = ("port", "speed", "codepage", "user", "password", "name", "role", "compress", "serve", "short", "wake",
+           "names_only")
 
 
 def connect_dialog(app):
@@ -42,6 +45,8 @@ def connect_dialog(app):
     f.add("compress", "Compress copies (LZS)", "check")
     f.add("serve", "Serve our folders and printers to it", "check")
     f.add("short", "Ask for 8.3 names", "check")
+    f.add("wake", "Send the wake sequence first", "check")
+    f.add("names_only", "Names only (no sizes: faster listings)", "check")
     hint = ttk.Label(f.body, foreground="#808080", wraplength=380, justify="left")
     hint.grid(row=f.row, column=1, sticky="w", pady=(6, 0))
     f.row += 1
@@ -58,11 +63,13 @@ def connect_dialog(app):
         f.vars["compress"].set(bool(d.get("compress", True)))
         f.vars["serve"].set(d.get("role") == "serve" and k == "llra")
         f.vars["short"].set(bool(d.get("short", False)))
+        f.vars["wake"].set(bool(d.get("wake", False)))
+        f.vars["names_only"].set(bool(d.get("names_only", False)))
         changed(f)
 
     def changed(form):
         k = kinds.get(form.get("kind"), "llra")
-        for key in ("port", "speed", "codepage", "user", "password", "name", "role", "compress", "serve", "short"):
+        for key in OPTIONS:
             form.show(key, key in FIELDS[k])
         if state["kind"] != k:
             state["kind"] = k
@@ -81,7 +88,9 @@ def connect_dialog(app):
                 or "no folders yet (Commands › Server mode…)"),
             "ll6": "Speed: the host's fixed Baud=. The DOS screen opens in its own window.",
             "winpeer": "Speed: the host's Cable port speed. Remote names: the PC's DOS codepage.",
-            "tcport": "Remote names: the PC's Windows codepage (TC 6.58); TC 11 on NT uses UTF-8 by itself."}[k])
+            "tcport": "Remote names: the PC's Windows codepage (TC 6.58); TC 11 on NT uses UTF-8 by itself.",
+            "zaurus": "On the Zaurus: PC Link mode. 9600 8O1. Password: only if it is locked. Sizes are asked "
+                      "file by file, which takes a while on a full Zaurus."}[k])
     f.watch(changed)
     # the recent connections, beside the fields
     box = ttk.Labelframe(f.body, text=" Recent ", padding=8)
@@ -123,6 +132,10 @@ def connect_dialog(app):
             return "Total Commander's port connection runs on a parallel port (parport:/dev/parport0, lpt:0x378)"
         if k in ("ll6", "winpeer") and par:
             return "%s runs on a serial port or a DOSBox nullmodem" % SHORT[k]
+        if k == "zaurus" and (par or port.startswith("dosbox:")):
+            return "the Zaurus PC Link runs on a serial port"
+        if k == "zaurus" and v["password"] and not v["password"].isascii():
+            return "the Zaurus password must be ASCII"
         if "speed" in FIELDS[k] and not v["speed"].strip().isdigit():
             return "give the speed in baud"
         try:
@@ -141,7 +154,8 @@ def connect_dialog(app):
     role = "serve" if (k == "tcport" and v["role"] == "serve") or (k == "llra" and v["serve"]) else "client"
     return Params(kind=k, port=port_of(v["port"]), speed=v["speed"].strip() or "115200", codepage=v["codepage"],
                   user=v["user"].strip(), password=v["password"], name=v["name"].strip() or "LINUX",
-                  compress=bool(v["compress"]), role=role, short=bool(v["short"]))
+                  compress=bool(v["compress"]), role=role, short=bool(v["short"]), wake=bool(v["wake"]),
+                  names_only=bool(v["names_only"]))
 
 
 class Tool:
