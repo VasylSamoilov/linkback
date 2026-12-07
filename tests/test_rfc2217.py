@@ -166,6 +166,43 @@ class Rfc2217(Base):
         self.wait_for(lambda: self.tty()[4] == termios.B300, "baud 300 not set")
         self.assertEqual((ser.bytesize, ser.parity), (7, "S"))
 
+    def test_modem_lines_and_break(self):
+        """The modem lines over RFC 2217: CTS DSR DCD RI from the server's NOTIFY-MODEMSTATE (answers to our
+        polls); DTR and RTS asked with SET-CONTROL requests 7 and 10, which pyserial's PortManager does not
+        answer ("not implemented"): after RFC2217_GIVE_UP requests they stay "as set". An answer (a server
+        that has them) is read back. BREAK: SET-CONTROL 5 then 6, each acknowledged."""
+        from retroterm import modemlines
+        c = self.open(baud=19200)
+        self.wait_for(lambda: "cts" in (c.modem_lines() or {}), "no modem state", 5)
+        got = c.modem_lines()
+        self.assertEqual({k: got[k] for k in ("cts", "dsr", "cd", "ri")},
+                         {"cts": True, "dsr": True, "cd": True, "ri": False})       # PtySerial's
+        self.assertEqual(got["set"], ["rts", "dtr"])
+        req = lambda v: b"\xff\xfa\x2c\x05" + bytes([v]) + b"\xff\xf0"            # noqa: E731
+        self.wait_for(lambda: req(7) in self.srv.wire_in and req(10) in self.srv.wire_in, "no requests sent")
+        end = time.monotonic() + modemlines.RFC2217_GIVE_UP * modemlines.RFC2217_ASK_EVERY + 1.5
+        while time.monotonic() < end:
+            got = c.modem_lines()
+            time.sleep(0.1)
+        self.assertEqual(got["set"], ["rts", "dtr"])
+        self.assertEqual(self.srv.wire_in.count(req(7)), modemlines.RFC2217_GIVE_UP)    # then it stops asking
+        # a server that answers: the reply to the request is the state in force (RFC 2217 section 3)
+        watch = c.ser._retroterm_lines
+        watch.unanswered["dtr"], watch.last = 0, 0
+        c.modem_lines()
+        c.ser._telnet_process_subnegotiation(b"\x2c\x69\x09")                      # SERVER SET-CONTROL: DTR off
+        got = c.modem_lines()
+        self.assertEqual((got["dtr"], got["set"]), (False, ["rts"]))
+        self.assertTrue(c.ser.dtr)                                                   # what we set
+        c.ser.dtr = False                       # the toggle: SET-CONTROL 9, acknowledged (pyserial waits for it)
+        c.ser.dtr = True
+        self.assertIn(req(9), self.srv.wire_in)
+        self.assertEqual(c.modem_lines()["dtr"], True)                              # the server's confirmation
+        c.send_break(50)
+        self.assertIn(req(5), self.srv.wire_in)
+        self.assertIn(req(6), self.srv.wire_in)
+        self.assertLess(self.srv.wire_in.index(req(5)), self.srv.wire_in.index(req(6)))
+
     def test_data_both_ways(self):
         c = self.open(baud=19200)
         data = bytes(range(256)) * 8

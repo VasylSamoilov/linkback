@@ -223,6 +223,46 @@ class SerialConnection(Connection):
         except (OSError, ValueError, AttributeError, TypeError):
             pass
 
+    def modem_lines(self):
+        """The modem-control lines as the port has them (retroterm.modemlines.read_lines); None on a line
+        without them (socket://) or a closed one."""
+        from .modemlines import read_lines
+        if self.closed or self.kind not in ("serial", "rfc2217", "loop"):
+            return None
+        if self.kind == "rfc2217":
+            return read_lines(self.ser)       # over the network, answers come later: not under the read lock
+        # under the write lock (close() takes it too): the read lock is the reader's nearly all the time;
+        # a write held by flow control keeps the last reading
+        if not self.wlock.acquire(timeout=0.02):
+            return getattr(self, "_lines", None)
+        try:
+            self._lines = None if self.closed else read_lines(self.ser)
+            return self._lines
+        finally:
+            self.wlock.release()
+
+    def send_break(self, ms=250):
+        """BREAK for ms milliseconds: the port's break condition on, then off (RFC 2217: SET-CONTROL
+        BREAK on/off); nothing else is sent meanwhile."""
+        import serial
+        if self.kind not in ("serial", "rfc2217"):
+            raise ValueError("this line (%s) has no BREAK" % self.kind)
+        if not self.wlock.acquire(timeout=CLOSE_WAIT):
+            raise ValueError("BREAK not sent: a write is held (flow control)")
+        try:
+            if self.closed:
+                raise ConnectionError("line closed")
+            try:
+                self.ser.break_condition = True
+                try:
+                    time.sleep(ms / 1000.0)
+                finally:
+                    self.ser.break_condition = False
+            except (TypeError, AttributeError, ValueError, serial.SerialException) as e:
+                raise self._closed_error(e) or e
+        finally:
+            self.wlock.release()
+
     def set_baud(self, baud):
         with self.lock:
             self.ser.baudrate = baud
@@ -332,6 +372,17 @@ class DosboxConnection(Connection):
             if self.closed:
                 raise ConnectionError("line closed")
             self.tp.drain()
+
+    def send_break(self, ms=250):
+        """BREAK as the nullmodem's line-state byte (bit 2), held ms milliseconds."""
+        if not self.wlock.acquire(timeout=CLOSE_WAIT):
+            raise ValueError("BREAK not sent: a write is held")
+        try:
+            if self.closed:
+                raise ConnectionError("line closed")
+            self.tp.send_break(ms / 1000.0)
+        finally:
+            self.wlock.release()
 
     def close(self):
         self.closed = True

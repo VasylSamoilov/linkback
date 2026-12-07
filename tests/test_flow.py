@@ -214,7 +214,8 @@ class Driver(unittest.TestCase):
         self.assertEqual((c.ser.rtscts, c.ser.xonxoff, c.ser.dsrdtr, c.suspended, c.flow),
                          (False, False, False, False, "none"))
         st = flow.FlowMonitor().poll(c)
-        self.assertEqual((st["flow"], st["hw"], st["soft"], st["held"], st["suspended"]), ("none", None, None, False, False))
+        self.assertEqual((st["flow"], st["hw"], st["soft"], st["held"], st["suspended"]),
+                         ("none", None, None, False, False))
         c.ser.refuse = True
         with self.assertRaises(OSError):
             c.reconfigure(baud=9600, flow="rtscts")
@@ -290,6 +291,159 @@ class Transfers(unittest.TestCase):
         self.assertEqual((calls, quirks), ([], []))
         out = Escaper()(bytes(range(256)))
         self.assertFalse({0x11, 0x13, 0x91, 0x93} & set(out))
+
+
+class ModemLines(unittest.TestCase):
+    """The modem lines read back from the port (retroterm.modemlines) through fake ioctl / Windows layers
+    (a pty has no modem lines), BREAK, the lights' tooltips."""
+
+    class Ser:
+        rts, dtr, fd = True, False, 7
+
+    def test_tiocmget(self):
+        import struct
+        import termios
+        from unittest import mock
+        from retroterm import modemlines
+        bits = termios.TIOCM_DTR | termios.TIOCM_CTS | termios.TIOCM_CAR
+        calls = []
+
+        def ioctl(fd, req, arg):
+            calls.append((fd, req))
+            return struct.pack("i", bits)
+        with mock.patch("fcntl.ioctl", ioctl):
+            got = modemlines.read_lines(self.Ser())
+        self.assertEqual(calls, [(7, termios.TIOCMGET)])
+        self.assertEqual(got, {"rts": False, "dtr": True, "cts": True, "dsr": False, "cd": True, "ri": False,
+                               "set": []})          # RTS as the port has it, not as we set it (True)
+
+        def refuse(fd, req, arg):
+            raise OSError(25, "Inappropriate ioctl for device")
+        with mock.patch("fcntl.ioctl", refuse):
+            got = modemlines.read_lines(self.Ser())
+        self.assertEqual((got["rts"], got["dtr"], got["set"]), (True, False, ["rts", "dtr"]))
+        self.assertNotIn("cts", got)
+
+    def kernel32(self, pending=False, refuse=False):
+        """A stand-in for Windows' kernel32: GetCommModemStatus, DeviceIoControl (synchronous, pending then
+        GetOverlappedResult, or refused), CreateEventW / CloseHandle."""
+        from retroterm import modemlines
+        test, log = self, []
+
+        class K32:
+            def GetCommModemStatus(self, handle, stat):
+                log.append(("status", handle.value))
+                stat._obj.value = modemlines.MS_CTS_ON | modemlines.MS_RLSD_ON
+                return 1
+
+            def CreateEventW(self, *a):
+                return 4242
+
+            def CloseHandle(self, h):
+                log.append(("close", h.value))
+                return 1
+
+            def DeviceIoControl(self, handle, code, inbuf, inlen, out, outlen, got, ov):
+                test.assertEqual((code, inbuf, inlen, outlen, ov._obj.hEvent), (0x001B0078, None, 0, 4, 4242))
+                log.append(("ioctl", handle.value))
+                if refuse:
+                    self.err = 1                      # ERROR_INVALID_FUNCTION
+                    return 0
+                if pending:
+                    self.err, self.out = 997, out
+                    return 0
+                out._obj.value = modemlines.SERIAL_DTR_STATE
+                return 1
+
+            def GetLastError(self):
+                return self.err
+
+            def GetOverlappedResult(self, handle, ov, got, wait):
+                test.assertTrue(wait)
+                self.out._obj.value = modemlines.SERIAL_RTS_STATE | modemlines.SERIAL_DTR_STATE
+                return 1
+        return K32(), log
+
+    def test_windows(self):
+        from retroterm import modemlines
+
+        class Win:
+            _port_handle, rts, dtr = 0x1F4, False, False
+        k32, log = self.kernel32()
+        self.assertEqual(modemlines.read_lines(Win(), kernel32=k32),
+                         {"rts": False, "dtr": True, "cts": True, "dsr": False, "ri": False, "cd": True, "set": []})
+        self.assertEqual(log, [("status", 0x1F4), ("ioctl", 0x1F4), ("close", 4242)])
+        k32, log = self.kernel32(pending=True)
+        got = modemlines.read_lines(Win(), kernel32=k32)
+        self.assertEqual((got["rts"], got["dtr"], got["set"]), (True, True, []))
+        k32, log = self.kernel32(refuse=True)                 # a driver without the request: as set
+        got = modemlines.read_lines(Win(), kernel32=k32)
+        self.assertEqual((got["rts"], got["dtr"], got["set"]), (False, False, ["rts", "dtr"]))
+        self.assertEqual(log[-1], ("close", 4242))
+
+    def test_break(self):
+        import socket
+        from retroterm.connection import SerialConnection
+        from retroterm.telnet import TelnetConnection
+
+        class Ser:
+            def __init__(self):
+                self.log = []
+
+            def __setattr__(self, k, v):
+                if k == "break_condition":
+                    self.log.append((v, time.monotonic()))
+                object.__setattr__(self, k, v)
+        c = object.__new__(SerialConnection)
+        c.ser, c.kind, c.closed = Ser(), "serial", False
+        c.lock, c.wlock = threading.Lock(), threading.Lock()
+        c.send_break(100)
+        (on, t0), (off, t1) = c.ser.log
+        self.assertEqual((on, off), (True, False))
+        self.assertGreaterEqual(t1 - t0, 0.095)
+        from unittest import mock
+        with c.wlock, mock.patch("retroterm.connection.CLOSE_WAIT", 0.05):   # a write held by flow control
+            with self.assertRaises(ValueError):
+                c.send_break(100)
+        self.assertEqual(len(c.ser.log), 2)
+        c.kind = "socket"
+        with self.assertRaises(ValueError):
+            c.send_break(100)
+        a, b = socket.socketpair()
+        self.addCleanup(b.close)
+        t = TelnetConnection("pair", sock=a)
+        self.addCleanup(t.close)
+        b.settimeout(2)
+        b.recv(100)                                   # the negotiation
+        t.send_break()
+        self.assertEqual(b.recv(100), b"\xff\xf3")   # IAC BRK
+
+    def test_tooltips(self):
+        for k in flow.LIGHT_TIPS:
+            self.assertTrue(flow.light_tip(k))
+        lines = {"rts": True, "dtr": False, "cts": True, "set": ["dtr"]}
+        self.assertEqual(flow.light_tip("rts", lines), "RTS (request to send): ours, click to toggle; read back from "
+                         "the port")
+        self.assertEqual(flow.light_tip("rts", lines, "rtscts+xonxoff"),
+                         "RTS (request to send): held by the RTS/CTS flow control; read back from the port")
+        self.assertEqual(flow.light_tip("dtr", lines), "DTR (data terminal ready): ours, click to toggle; as set, "
+                         "the port cannot read it back")
+        self.assertEqual(flow.light_tip("cts", lines), "CTS (clear to send): set by the other end")
+        self.assertEqual(flow.light_tip("ri", lines), "RI (ring indicator): set by the other end; the port cannot "
+                         "read it")
+        self.assertEqual(flow.light_tip("cd", None), "DCD (carrier detect): not a serial line")
+        self.assertEqual([flow.line_light(lines, k) for k in ("rts", "dtr", "cts", "ri")],
+                         ["on", "set-off", "on", "na"])
+        self.assertEqual(flow.line_light(None, "rts"), "na")
+        # the web page says the same
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "llcore", "web",
+                               "screens.js"), encoding="utf-8") as f:
+            js = f.read()
+        for k, tip in flow.LIGHT_TIPS.items():
+            self.assertIn('%s: "%s"' % (k, tip), js)
+        for s in ("held by the RTS/CTS flow control", "; as set, the port cannot read it back",
+                  "; read back from the port", "; the port cannot read it", ": not a serial line"):
+            self.assertIn(s, js)
 
 
 if __name__ == "__main__":

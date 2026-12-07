@@ -21,7 +21,7 @@ from dosscreen.tkview import ScreenWindow
 from . import emulation, phonebook
 from .commands import LOG_ACTIONS, Commands, log_action, transfer_line_check
 from .connection import FRAMING, HOSTPORT, LETTER, PARITY_LETTER, open_connection
-from .flow import FLOWS, flow_parts, lights as flow_lights, line_text, short_text
+from .flow import FLOWS, LIGHT_TIPS, flow_parts, light_tip, line_light, lights as flow_lights, line_text, short_text
 from .terminal import BATCH, available_protocols
 from .tkforms import Form, Light, Table, centre, os_dark, set_text, set_theme, style_menu, text_box
 
@@ -143,7 +143,7 @@ class GuiUI(Commands):
         term.on_bell = self._flag_bell        # called by the reader thread under the screen lock: no Tk here
         self.shown = {}                       # widget option values last set (configure only on change)
         self.io, self.io_seen = [0, 0], (0, 0)
-        self.line_state, self.stopped = None, False
+        self.stopped = False
         self.status_time, self.status_dismissed, self.details_on, self.panel_on = 0.0, None, False, False
         self.last = {}                        # the last choices of the dialogs
         self._menus()
@@ -152,7 +152,6 @@ class GuiUI(Commands):
         self._panel()
         self.win.label.pack_configure(expand=True)
         self.win.label.bind("<Button-1>", lambda e: self.root.focus_set())
-        threading.Thread(target=self._line_watch, name="retroterm-lines", daemon=True).start()
         self.root.after(30, self._service)
         self.root.after(100, self._poll)
 
@@ -217,7 +216,8 @@ class GuiUI(Commands):
                      ("Settings…", self.settings, idle), None, ("Exit", "x")],
             "Connection": [("Connect…", self.connect_dialog, idle, None, "Alt+D"),
                            ("Dial a number…", lambda: self.connect_dialog("modem"), idle),
-                           ("Hang up", "h", line), None, ("Host mode…", "w", line), None,
+                           ("Hang up", "h", line), ("Send BREAK", self.send_break, line, None, ""), None,
+                           ("Host mode…", "w", line), None,
                            ("Local echo", "e", None, "echo"), ("DoorWay keys", "o", None, "doorway")],
             "Transfer": [("Upload…", "u", line), ("Download…", "r", line), ("Kermit server…", "g", line), None,
                          ("Transfer panel", self.toggle_panel, None, "panel", "Alt+S"),
@@ -310,7 +310,7 @@ class GuiUI(Commands):
                 continue
             cmd = (lambda k=key: self._do(self.toggle_line, k)) if key in ("rts", "dtr") else \
                 (lambda: self._do(self.flow_override)) if key == "xoff" else None
-            self.lights[key] = Light(lights, name, command=cmd)
+            self.lights[key] = Light(lights, name, command=cmd, tip=LIGHT_TIPS[key])
             self.lights[key].pack(side="left")
         # the flow-control state beside its lights: hardware hold and XON/XOFF, each its own light
         self.st_flow = ttk.Label(lights, padding=(4, 0), width=24, anchor="w")     # fixed: the lights stay put
@@ -395,18 +395,8 @@ class GuiUI(Commands):
             return None
         return getattr(conn, "ser", None)
 
-    def _line_watch(self):
-        """Reads the modem lines in a thread of its own (an RFC 2217 port answers over the network)."""
-        while not self.stopped:
-            ser = self._port()
-            state = None
-            if ser is not None:
-                try:
-                    state = {k: bool(getattr(ser, k)) for k, _ in LINES}
-                except Exception:              # noqa: BLE001 - a port gone away, a closed one
-                    state = None
-            self.line_state = state
-            time.sleep(0.1)
+    def send_break(self):
+        self.term.send_break(250)
 
     def toggle_line(self, key):
         ser = self._port()
@@ -501,9 +491,10 @@ class GuiUI(Commands):
         seen, self.io_seen = self.io_seen, (rx, tx)
         self.lights["rx"].set("na" if conn is None else "act" if rx != seen[0] else "off")
         self.lights["tx"].set("na" if conn is None else "act" if tx != seen[1] else "off")
-        state = self.line_state if self._port() is not None else None
+        state = t.lines if conn is not None else None      # read with the flow state, ten times a second
         for k, _ in LINES:
-            self.lights[k].set("na" if state is None else "on" if state.get(k) else "off")
+            self.lights[k].set(line_light(state, k))
+            self.lights[k].set_tip(light_tip(k, state, getattr(conn, "flow", "none") or "none", conn is not None))
         if not idle and self.panel_on:
             self._set(self.x_close, text="Cancel")
 

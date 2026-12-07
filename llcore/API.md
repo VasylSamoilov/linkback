@@ -127,7 +127,8 @@ held by CTS / DSR low), `stalled` (the driver's XON/XOFF and the queue not drain
 | `dial` | `number`, `prefix?` |
 | `connect` | `target`, `baud`, `framing`, `flow`, `parity`, `init`, `dial`: a new line |
 | `line` | `baud`, `framing`, `parity`, `flow` (any of them): new settings on the connected serial port at once (the port stays open, DTR up; a flow control switched off releases output it held) -> `{line, line_text}` as the port has them now; a `line-settings` event; 409 when not connected, on a line that cannot change live (Telnet, exec, DOSBox, socket://) and for both flow controls on rfc2217:// |
-| `lines` | `rts`, `dtr` (serial lines); `resume: true` sends on after DC3 without DC1 (our XON/XOFF only) |
+| `lines` | `rts`, `dtr` (serial lines); `resume: true` sends on after DC3 without DC1 (our XON/XOFF only); -> the lights as read back |
+| `break` | `ms` (10-5000, default 250): BREAK on a serial port (RFC 2217: SET-CONTROL BREAK on/off), Telnet's IAC BRK, the DOSBox-X nullmodem's break bit; a `break` event; 409 on other lines |
 | `upload` | `protocol`, `files` (names uploaded to `/api/uploads/<task>/` or absolute paths), `text?` |
 | `download` | `protocol`, `dest?`, `name?` (XMODEM/ASCII), `text?` |
 | `kermit` | `command`: `get` (`specs`), `serve` (`dest`), `finish`, `bye`, or a REMOTE command (`dir`, `cd`, `type`, ...) with `args` |
@@ -212,8 +213,12 @@ then live:
   scrollback, chars, attrs (base64, a byte per cell), px (graphics: a byte per pixel), gpal (graphics: the
   colour of each pixel value as dosscreen draws it), ext (videotex extras on: then mosaic and dh, a byte per
   cell each)`; else changes: `rows: [[row, chars, attrs (, mosaic, dh)]]`, `band: [y0, y1, pixels]`, `cursor`, `cv`, `shape`, `scrollback`;
-- `{"type": "line", "task", "lights": {rx, tx, rts, dtr, cts, dsr, cd, ri}, "rx", "tx", "flow"}` (byte
-  counts; `flow` the flow state, sent on every change and while a hold lasts);
+- `{"type": "line", "task", "lights": {rx, tx, rts, dtr, cts, dsr, cd, ri, set}, "rx", "tx", "flow"}` (byte
+  counts; `flow` the flow state, sent on every change and while a hold lasts). The modem lines are read
+  from the port: TIOCMGET (Linux, macOS, BSD), IOCTL_SERIAL_GET_DTRRTS and GetCommModemStatus (Windows),
+  NOTIFY-MODEMSTATE and SET-CONTROL requests (RFC 2217); a line the port cannot read is left out, and `set`
+  lists RTS / DTR shown as we set them because the port cannot read them back (a pty, a refusing driver,
+  an RFC 2217 server that does not answer the request);
 - `{"type": "op", "task", "op", "action", "ok", "result" | "error"}`;
 - `{"type": "bell", "task"}`.
 

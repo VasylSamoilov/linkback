@@ -160,6 +160,42 @@ def lights(state):
     return hw, sw
 
 
+LIGHT_TIPS = {"tx": "TX: data sent", "rx": "RX: data received",
+              "rts": "RTS (request to send): ours, click to toggle",
+              "dtr": "DTR (data terminal ready): ours, click to toggle",
+              "cts": "CTS (clear to send): set by the other end", "dsr": "DSR (data set ready): set by the other end",
+              "cd": "DCD (carrier detect): set by the other end", "ri": "RI (ring indicator): set by the other end",
+              "hold": "HOLD: red while our output is held by the hardware flow control (CTS / DSR low)",
+              "xoff": "XOFF: red while XON/XOFF holds our output (ours: click to send on without XON)"}
+
+
+def light_tip(key, lines=None, flow="none", connected=True):
+    """A light's tooltip: what it shows, whose line it is; RTS / DTR read back from the port or only as set
+    (lines: retroterm.modemlines.read_lines)."""
+    tip = LIGHT_TIPS[key]
+    if key in ("rts", "dtr", "cts", "dsr", "cd", "ri"):
+        if not connected or lines is None:
+            return tip.split(":")[0] + ": not a serial line"
+        if key == "rts" and flow_parts(flow)[0] == "rtscts":
+            tip = "RTS (request to send): held by the RTS/CTS flow control"
+        if key in ("rts", "dtr"):
+            tip += "; as set, the port cannot read it back" if key in lines.get("set", ()) else \
+                "; read back from the port"
+        elif key not in lines:
+            tip += "; the port cannot read it"
+    return tip
+
+
+def line_light(lines, key):
+    """A modem line's light: on / off read from the port, set-on / set-off as we set it (the port cannot
+    read it back), na no such line (lines: retroterm.modemlines.read_lines)."""
+    if not lines or key not in lines:
+        return "na"
+    if key in lines.get("set", ()):
+        return "set-on" if lines[key] else "set-off"
+    return "on" if lines[key] else "off"
+
+
 def would_hold(conn):
     """True when a write on this line would wait now: our XON/XOFF paused, or DSR low under our DSR/DTR
     (the driver's RTS/CTS and XON/XOFF hold in the kernel queue, a keystroke does not wait for them)."""

@@ -542,6 +542,56 @@ class Terminal(CoreCase):
         self.assertEqual(e.exception.status, 409)
         self.c.delete("/api/tasks/%d" % t["id"])
 
+    def test_modem_lines_and_break(self):
+        """A serial terminal's lights from the port's TIOCMGET (a fake one: a pty has no modem lines) in the
+        snapshot and the line messages, RTS / DTR read back (no "set"); without TIOCMGET they are "as set".
+        The break action: on the serial line, an event; refused on exec."""
+        import struct
+        import termios
+        import tty
+        from unittest import mock
+        import fcntl
+        master, slave = os.openpty()
+        tty.setraw(master)
+        tty.setraw(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        real = fcntl.ioctl
+        bits = [termios.TIOCM_DTR | termios.TIOCM_CTS | termios.TIOCM_DSR]
+
+        def ioctl(fd, req, *a):
+            if req == termios.TIOCMGET:
+                return struct.pack("i", bits[0])
+            return real(fd, req, *a)
+        tid = self.c.post("/api/tasks", {"type": "terminal", "target": os.ttyname(slave)})["task"]["id"]
+        self.wait_state(tid, ("connected",), 20)
+
+        def lights():
+            return {k: v for k, v in (self.task(tid).get("lights") or {}).items() if k not in ("rx", "tx")}
+        with mock.patch("fcntl.ioctl", ioctl):
+            want = {"rts": False, "dtr": True, "cts": True, "dsr": True, "cd": False, "ri": False, "set": []}
+            until(lambda: lights() == want, 10, "the lights read back")
+            bits[0] |= termios.TIOCM_RTS | termios.TIOCM_CAR
+            until(lambda: lights() == dict(want, rts=True, cd=True), 10, "RTS and DCD on")
+        until(lambda: lights().get("set") == ["rts", "dtr"], 10, "as set without TIOCMGET")
+        self.assertNotIn("cts", lights())
+        r = self.c.act(tid, "break", ms=60)
+        self.assertEqual(r, {"ms": 60})
+        ev = [e for e in self.events(tid) if e["kind"] == "break"]
+        self.assertEqual((ev[-1]["ms"], ev[-1]["line"]), (60, "serial"))
+        for bad in ({"ms": 1}, {"ms": "x"}):
+            with self.assertRaises(ClientError) as e:
+                self.c.act(tid, "break", **bad)
+            self.assertEqual(e.exception.status, 400)
+        self.c.delete("/api/tasks/%d" % tid)
+        t = self.c.post("/api/tasks", {"type": "terminal", "target": "exec:cat"})["task"]
+        self.wait_state(t["id"], ("connected",), 20)
+        with self.assertRaises(ClientError) as e:
+            self.c.act(t["id"], "break")
+        self.assertEqual(e.exception.status, 409)
+        self.assertIn("no BREAK", str(e.exception))
+        self.c.delete("/api/tasks/%d" % t["id"])
+
     def test_session_look(self):
         """The look is the session's: from a phonebook entry's look=, changed by the look action for every
         page, a look the pages do not have refused."""

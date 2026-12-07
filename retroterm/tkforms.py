@@ -76,7 +76,8 @@ def style_menu(menu):
 
 
 # ---- status lights
-LIGHT_COLOURS = {"on": "#2fbf4f", "act": "#f2a900", "err": "#e0393e", "off": "#6b6f6b", "na": None}
+LIGHT_COLOURS = {"on": "#2fbf4f", "act": "#f2a900", "err": "#e0393e", "off": "#6b6f6b", "na": None,
+                 "set-on": "#2fbf4f", "set-off": "#6b6f6b"}    # set-*: a ring, as set (not read back)
 
 
 def _mix(c, k):
@@ -86,7 +87,8 @@ def _mix(c, k):
 
 
 def light_image(root, state, size=12):
-    """A round light: a filled disc with a rim and a highlight, or (na) only a grey ring."""
+    """A round light: a filled disc with a rim and a highlight, (set-on, set-off) a thick ring in its
+    colour, or (na) only a thin grey ring."""
     img = tk.PhotoImage(master=root, width=size, height=size)
     colour = LIGHT_COLOURS[state]
     c, r = (size - 1) / 2, size / 2
@@ -99,6 +101,10 @@ def light_image(root, state, size=12):
                 if d > r - 1.6:
                     img.put("#8a8a8a", (x, y))
                 continue
+            if state.startswith("set-"):
+                if d > r - 2.8:
+                    img.put(colour, (x, y))
+                continue
             if d > r - 1.4:
                 img.put(_mix(colour, -0.35), (x, y))
             elif math.hypot(x - c + size / 6, y - c + size / 6) < size / 6:
@@ -109,7 +115,8 @@ def light_image(root, state, size=12):
 
 
 class Light(ttk.Label):
-    """A status light with its name; set(state): on, act, err, off or na (no such line)."""
+    """A status light with its name; set(state): on, act, err, off, set-on / set-off (as set, not read
+    back) or na (no such line); a tooltip (tip, set_tip)."""
     images = {}
 
     def __init__(self, parent, text, command=None, tip=None):
@@ -120,6 +127,7 @@ class Light(ttk.Label):
             Light.images["_root"] = root
         self.state_ = None
         self.set("na")
+        self.tip = Tooltip(self, tip or "")
         if command:
             self.bind("<Button-1>", lambda e: command())
             self.configure(cursor="hand2")
@@ -128,6 +136,44 @@ class Light(ttk.Label):
         if state != self.state_:
             self.state_ = state
             self.configure(image=Light.images[state])
+
+    def set_tip(self, text):
+        self.tip.text = text
+
+
+class Tooltip:
+    """A small text above a widget while the pointer rests on it (after half a second)."""
+
+    def __init__(self, widget, text=""):
+        self.widget, self.text, self.win, self.after = widget, text, None, None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _enter(self, e=None):
+        self._hide()
+        self.after = self.widget.after(500, self._show)
+
+    def _show(self):
+        self.after = None
+        if not self.text:
+            return
+        w = self.widget
+        self.win = tk.Toplevel(w)
+        self.win.wm_overrideredirect(True)
+        ttk.Label(self.win, text=self.text, padding=(6, 3), relief="solid", borderwidth=1).pack()
+        self.win.update_idletasks()
+        x = min(w.winfo_rootx(), w.winfo_screenwidth() - self.win.winfo_reqwidth() - 4)
+        y = w.winfo_rooty() - self.win.winfo_reqheight() - 4        # above: the lights are at the bottom
+        self.win.wm_geometry("+%d+%d" % (max(0, x), max(0, y)))
+
+    def _hide(self, e=None):
+        if self.after is not None:
+            self.widget.after_cancel(self.after)
+            self.after = None
+        if self.win is not None:
+            self.win.destroy()
+            self.win = None
 
 
 # ---- forms

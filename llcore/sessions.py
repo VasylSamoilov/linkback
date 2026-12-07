@@ -857,20 +857,21 @@ class TerminalTask(Task):
 
     def _serial(self, conn):
         try:
-            if conn is None or conn.line_info().get("type") not in ("serial", "loop"):
+            if conn is None or conn.line_info().get("type") not in ("serial", "loop", "rfc2217"):
                 return None
         except (AttributeError, OSError, ValueError):
             return None
         return getattr(conn, "ser", None)
 
-    def _modem_lines(self, conn):
-        ser = self._serial(conn)
-        if ser is None:
+    def _modem_lines(self, conn, lines=None):
+        """The lights of the modem lines: as the port has them (the terminal reads them ten times a second,
+        retroterm.modemlines); "set": RTS / DTR shown as set, the port cannot read them back."""
+        lines = lines if lines is not None else self.term.lines if conn is not None else None
+        if not lines:
             return {}
-        try:
-            return {k: bool(getattr(ser, k)) for k in ("rts", "dtr", "cts", "dsr", "cd", "ri")}
-        except Exception:               # noqa: BLE001 - a port gone away
-            return {}
+        out = {k: bool(lines[k]) for k in ("rts", "dtr", "cts", "dsr", "cd", "ri") if lines.get(k) is not None}
+        out["set"] = [k for k in lines.get("set", ()) if k in out]
+        return out
 
     def close(self):
         self.closing = True
@@ -1114,7 +1115,34 @@ class TerminalTask(Task):
                     raise ApiError(409, "RTS is driven by the RTS/CTS flow control")
                 setattr(ser, k, bool(a[k]))
                 self.term.set_message("%s %s" % (k.upper(), "on" if a[k] else "off"))
-        return self._modem_lines(self.term.conn)
+        conn = self.term.conn
+        fn = getattr(conn, "modem_lines", None)
+        try:
+            lines = fn() if fn is not None else None       # read back now, not at the next poll
+        except Exception:               # noqa: BLE001 - a port gone away
+            lines = None
+        if lines is not None:
+            self.term.lines = lines
+        return self._modem_lines(conn, lines)
+
+    def do_break(self, a):
+        """BREAK on the line for ms milliseconds (default 250): a serial port (RFC 2217 too), Telnet's IAC BRK,
+        the DOSBox-X nullmodem."""
+        try:
+            ms = int(a.get("ms", 250))
+        except (TypeError, ValueError):
+            raise ApiError(400, "ms: a number of milliseconds")
+        if not 10 <= ms <= 5000:
+            raise ApiError(400, "ms: 10 to 5000")
+        info = self.term.line_info() if self.term.conn is not None else {}
+        try:
+            self.term.send_break(ms)
+        except ValueError as e:
+            raise ApiError(409, "%s%s" % (e, " (%s)" % info["type"] if info.get("type") else ""))
+        except (OSError, ConnectionError) as e:
+            raise ApiError(409, "BREAK: %s" % e)
+        self.event("break", ms=ms, line=info.get("type"), text="BREAK sent (%d ms)" % ms)
+        return {"ms": ms}
 
     def do_text(self, a):
         return {"lines": screen_text(self.screen, self.term.cp, bool(a.get("scrollback")))}

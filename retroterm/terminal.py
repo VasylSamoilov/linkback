@@ -100,6 +100,7 @@ class Terminal:
         self.thread = None
         self.flow = FlowMonitor()             # TX held / stalled / XOFF received, and the hold time
         self.flow_thread = None
+        self.lines = None                     # the modem lines (retroterm.modemlines), read with the flow state
         self.held_out, self.held_busy = [], False    # keys waiting while the line holds our output
         self.wlock = threading.Lock()
         self.on_bell = lambda: None
@@ -216,18 +217,37 @@ class Terminal:
         self.watch_flow()
 
     def watch_flow(self):
-        """The flow-control state (self.flow.state, retroterm.flow), read ten times a second."""
+        """The flow-control state (self.flow.state, retroterm.flow) and the modem lines (self.lines), read
+        ten times a second."""
         if self.flow_thread is None:
             self.flow_thread = threading.Thread(target=self._flow_loop, name="retroterm-flow", daemon=True)
             self.flow_thread.start()
 
     def _flow_loop(self):
         while not self.stopped:
+            conn = self.conn
             try:
-                self.flow.poll(self.conn)
+                self.flow.poll(conn)
             except Exception:              # noqa: BLE001 - a port gone away; the reader reports it
                 pass
+            try:
+                fn = getattr(conn, "modem_lines", None) if conn is not None else None
+                self.lines = fn() if fn is not None else None     # the modem lines as the port has them
+            except Exception:              # noqa: BLE001
+                self.lines = None
             time.sleep(0.1)
+
+    def send_break(self, ms=250):
+        """BREAK on the line: a serial port's break condition (RFC 2217 too), Telnet's IAC BRK, the DOSBox-X
+        nullmodem's break bit."""
+        conn = self.conn
+        if conn is None:
+            raise ValueError("not connected")
+        fn = getattr(conn, "send_break", None)
+        if fn is None:
+            raise ValueError("this line has no BREAK")
+        fn(ms)
+        self.set_message("BREAK sent")
 
     def stop(self):
         self.stopped = True

@@ -233,6 +233,21 @@ on("snapshot", () => { if (state.page === "remote") renderRemote(); });
 // ---- Terminal (retroterm)
 const T = { results: [], progress: null };
 const LEDS = [["tx", "TX"], ["rx", "RX"], ["rts", "RTS"], ["cts", "CTS"], ["dtr", "DTR"], ["dsr", "DSR"], ["cd", "DCD"], ["ri", "RI"]];
+// the lights' tooltips: as retroterm.flow.LIGHT_TIPS (the window's status bar says the same)
+const LED_TIPS = { tx: "TX: data sent", rx: "RX: data received",
+  rts: "RTS (request to send): ours, click to toggle", dtr: "DTR (data terminal ready): ours, click to toggle",
+  cts: "CTS (clear to send): set by the other end", dsr: "DSR (data set ready): set by the other end",
+  cd: "DCD (carrier detect): set by the other end", ri: "RI (ring indicator): set by the other end",
+  hold: "HOLD: red while our output is held by the hardware flow control (CTS / DSR low)",
+  xoff: "XOFF: red while XON/XOFF holds our output (ours: click to send on without XON)" };
+function ledTip(k, has, asSet, flow, serial) {
+  if (k === "tx" || k === "rx") return LED_TIPS[k];
+  if (!serial) return LED_TIPS[k].split(":")[0] + ": not a serial line";
+  if (!has) return LED_TIPS[k] + "; the port cannot read it";
+  let tip = k === "rts" && flow.startsWith("rtscts") ? "RTS (request to send): held by the RTS/CTS flow control" : LED_TIPS[k];
+  if (k === "rts" || k === "dtr") tip += asSet ? "; as set, the port cannot read it back" : "; read back from the port";
+  return tip;
+}
 function protoSelect(value) { return { key: "protocol", label: "Protocol", type: "select", options: (state.core && state.core.protocols) || ["zmodem"], value: value || "zmodem" }; }
 
 async function uploadDialog(t) {
@@ -358,7 +373,8 @@ function buildTerminal(el) {
     h("button", { type: "button", onclick: run(t => act(t.id, "hangup")) }, "Hang up"),
     h("button", { type: "button", class: "primary", onclick: run(uploadDialog) }, "Upload"),
     h("button", { type: "button", onclick: run(downloadDialog) }, "Download"),
-    moreMenu([["Kermit server…", run(kermitDialog)], ["Host mode…", run(hostDialog)]]),
+    moreMenu([["Kermit server…", run(kermitDialog)], ["Host mode…", run(hostDialog)],
+      ["Send BREAK", run(async t => { await act(t.id, "break", { ms: 250 }); toast("BREAK sent", "ok", 2000); })]]),
     h("div", { class: "grow" }),
     h("button", { type: "button", class: "small", title: "Copy the screen as text", onclick: run(async t => {
       const r = await act(t.id, "text", { scrollback: false });
@@ -413,20 +429,22 @@ function renderTerminal() {
 function renderLeds(t) {
   const L = (state.lights.get(t.id) || {}).lights || t.lights || {};
   const f = flowState(t), [hw, sw] = flowLeds(f);
+  const setOnly = L.set || [], flow = (t.line || {}).flow || "none";
   clear(T.leds, LEDS.map(([k, label]) => {
-    const has = k in L;
-    const cls = "led " + (!has ? "" : k === "tx" || k === "rx" ? (L[k] ? "act" : "") : L[k] ? "on" : "");
-    if (k === "rts" || k === "dtr") return h("button", { type: "button", class: "flat", title: has ? "click: " + label + " on/off" : "not a serial line",
+    const has = k in L, asSet = has && setOnly.includes(k);
+    const cls = "led " + (!has ? "" : k === "tx" || k === "rx" ? (L[k] ? "act" : "") : L[k] ? "on" : "") + (asSet ? " set" : "");
+    const tip = ledTip(k, has, asSet, flow, "rts" in L || "dtr" in L);
+    if (k === "rts" || k === "dtr") return h("button", { type: "button", class: "flat", title: tip,
       disabled: !has, onclick: () => act(t.id, "lines", { [k]: !L[k] }).catch(fail) }, h("span", { class: cls, "aria-hidden": "true" }), label);
-    return h("span", {}, h("span", { class: cls, "aria-hidden": "true" }), label);
+    return h("span", { title: tip }, h("span", { class: cls, "aria-hidden": "true" }), label);
   }),
   // flow control: hardware hold and XON/XOFF, each a light, then the state in words
-  h("span", { title: f && f.hw ? "lit red while our output is held (CTS / DSR low)" : "no hardware flow control" },
+  h("span", { title: LED_TIPS.hold + (f && f.hw ? "" : "; no hardware flow control now") },
     h("span", { class: "led " + hw, "aria-hidden": "true" }), "HOLD"),
   f && f.soft === "ours" && f.paused
-    ? h("button", { type: "button", class: "flat", title: "paused by XOFF; click: send on without XON",
+    ? h("button", { type: "button", class: "flat", title: LED_TIPS.xoff + "; paused by XOFF now",
       onclick: () => act(t.id, "lines", { resume: true }).catch(fail) }, h("span", { class: "led " + sw, "aria-hidden": "true" }), "XOFF")
-    : h("span", { title: f && f.soft === "ours" ? "XON/XOFF (ours): red while paused by XOFF" : f && f.soft ? "XON/XOFF (the serial driver's): red when output is not draining" : "no XON/XOFF" },
+    : h("span", { title: LED_TIPS.xoff + (f && f.soft === "ours" ? "" : f && f.soft ? "; the serial driver's: red when output is not draining" : "; no XON/XOFF now") },
       h("span", { class: "led " + sw, "aria-hidden": "true" }), "XOFF"),
   h("div", { class: "muted", role: "status", style: { gridColumn: "1 / -1" } }, f ? f.text : ""));
 }

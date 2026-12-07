@@ -15,6 +15,7 @@ import struct
 import threading
 
 IAC, DONT, DO, WONT, WILL, SB, SE, NOP, GA = 255, 254, 253, 252, 251, 250, 240, 241, 249
+BRK = 243                                    # RFC 854: "NVT character BRK"
 BINARY, ECHO, SGA, TTYPE, NAWS = 0, 1, 3, 24, 31
 WE_ACCEPT = {BINARY, SGA, TTYPE, NAWS}       # options we agree to perform (DO x -> WILL x)
 HE_ACCEPT = {BINARY, ECHO, SGA}              # options we let the server perform (WILL x -> DO x)
@@ -210,6 +211,10 @@ class TelnetConnection:
                         return out
             if time.monotonic() >= end:
                 return b""
+
+    def send_break(self, ms=250):
+        """BREAK: the Telnet BRK command (IAC BRK); the server decides what it does and for how long."""
+        self._raw(bytes([IAC, BRK]))
 
     def flush_input(self):
         try:
