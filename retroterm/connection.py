@@ -18,12 +18,34 @@ import re
 import select
 import shlex
 import signal
+import socket
 import threading
 import time
 
 from .flow import XOFF, XON, flow_label, flow_parts, parse_flow
 
 FRAMING = re.compile(r"^([5-8])([NEOMS])([12]|1\.5)$", re.I)
+SLICE = 0.05        # the longest a read waits inside its lock: close() from another thread waits no longer
+CLOSE_WAIT = 1.0    # how long close() waits for a write held by flow control (after cancelling it)
+
+
+def _slice(timeout, end):
+    """The wait for one step of a read: the whole timeout when short, else up to SLICE of what is left."""
+    if timeout <= SLICE:
+        return max(0.0, timeout)
+    return max(0.0, min(end - time.monotonic(), SLICE))
+
+
+def _locked_close(rlock, wlock, close):
+    """close() once a running read has returned (reads wait at most SLICE) and a running write has (it
+    was cancelled; CLOSE_WAIT at most, then the write fails on the closed line)."""
+    with rlock:
+        got = wlock.acquire(timeout=CLOSE_WAIT)
+        try:
+            close()
+        finally:
+            if got:
+                wlock.release()
 
 
 PARITY_LETTER = {"N": "none", "E": "even", "O": "odd", "M": "mark", "S": "space"}
@@ -84,6 +106,9 @@ class SerialConnection(Connection):
             raise ValueError(f"framing {framing!r}: give e.g. 8N1, 7E1")
         flow = parse_flow(flow)
         bits, parity, stop = int(m.group(1)), m.group(2).upper(), float(m.group(3))
+        # another thread may close the port (hang up, reconnect, session close) or change its settings
+        # while the reader reads: lock = reads and settings, wlock = writes; closed = close() has begun
+        self.lock, self.wlock, self.closed = threading.Lock(), threading.Lock(), False
         self.uart = not device.startswith(("socket://", "loop://"))     # else XON/XOFF is ours (open_connection)
         hw, soft = flow_parts(flow) if self.uart else (None, False)
         if hw and soft and device.startswith("rfc2217://"):
@@ -118,27 +143,55 @@ class SerialConnection(Connection):
     def flow_suspend(self, on):
         if not (self.uart and flow_parts(self.flow)[1]):
             return False
-        self.ser.xonxoff = not on
+        with self.lock:
+            self.ser.xonxoff = not on
         self.suspended = bool(on)
         return True
 
+    def _closed_error(self, e):
+        """pyserial failing because the port was closed under it (its fd None: TypeError, AttributeError;
+        PortNotOpenError) -> ConnectionError("line closed"); any other failure stays as it is."""
+        if self.closed or not getattr(self.ser, "is_open", False):
+            return ConnectionError("line closed")
+        return None
+
     def read(self, n, timeout):
-        self.ser.timeout = max(0.0, timeout)
-        first = self.ser.read(1)
-        if not first:
-            return b""
-        more = self.ser.in_waiting
-        return first + (self.ser.read(min(more, n - 1)) if more and n > 1 else b"")
+        import serial
+        end = time.monotonic() + max(0.0, timeout)
+        while True:
+            with self.lock:
+                if self.closed:
+                    raise ConnectionError("line closed")
+                try:
+                    t = _slice(timeout, end)
+                    if self.ser.timeout != t:
+                        self.ser.timeout = t
+                    first = self.ser.read(1)
+                    if first:
+                        more = self.ser.in_waiting
+                        return first + (self.ser.read(min(more, n - 1)) if more and n > 1 else b"")
+                except (TypeError, AttributeError, ValueError, serial.SerialException) as e:
+                    raise self._closed_error(e) or e
+            if time.monotonic() >= end:
+                return b""
 
     def write(self, data):
-        self.writing = len(data)
-        try:
-            if os.name == "posix" and self.uart and flow_parts(self.flow)[0] == "dsrdtr":
-                self._write_dsr(bytes(data))
-            else:
-                self.ser.write(data)
-        finally:
-            self.writing = 0
+        import serial
+        with self.wlock:
+            if self.closed:
+                raise ConnectionError("line closed")
+            self.writing = len(data)
+            try:
+                if os.name == "posix" and self.uart and flow_parts(self.flow)[0] == "dsrdtr":
+                    self._write_dsr(bytes(data))
+                else:
+                    self.ser.write(data)
+            except (TypeError, AttributeError, ValueError, serial.SerialException) as e:
+                raise self._closed_error(e) or e
+            finally:
+                self.writing = 0
+            if self.closed:
+                raise ConnectionError("line closed")     # cancelled by close(): not all of it was sent
 
     def _write_dsr(self, data):
         """DSR/DTR: termios has none, pyserial on Linux only keeps DTR; we send while DSR is high, in
@@ -146,13 +199,20 @@ class SerialConnection(Connection):
         view = memoryview(data)
         while view:
             while not self.ser.dsr:
+                if self.closed:
+                    raise ConnectionError("line closed")
                 time.sleep(0.01)
             k = self.ser.write(view[:16]) or 0
             view = view[k:]
             self.writing = len(view)
 
     def flush_input(self):
-        self.ser.reset_input_buffer()
+        import serial
+        with self.lock:
+            try:
+                self.ser.reset_input_buffer()
+            except (TypeError, AttributeError, ValueError, serial.SerialException) as e:
+                raise self._closed_error(e) or e
 
     def hangup(self):
         """Drop DTR for a second: a modem set to &D2 hangs up."""
@@ -160,15 +220,20 @@ class SerialConnection(Connection):
             self.ser.dtr = False
             time.sleep(1.0)
             self.ser.dtr = True
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
 
     def set_baud(self, baud):
-        self.ser.baudrate = baud
+        with self.lock:
+            self.ser.baudrate = baud
 
     def reconfigure(self, baud=None, framing=None, flow=None):
         """New line parameters on the open port (pyserial applies them at once; DTR stays up, so a
         modem call is kept)."""
+        with self.lock:
+            self._reconfigure(baud, framing, flow)
+
+    def _reconfigure(self, baud, framing, flow):
         import serial
         if baud:
             self.ser.baudrate = int(baud)
@@ -189,7 +254,12 @@ class SerialConnection(Connection):
             (f" {self.flow}" if self.flow != "none" else "")
 
     def close(self):
-        self.ser.close()
+        self.closed = True
+        try:
+            getattr(self.ser, "cancel_write", lambda: None)()     # a write held by flow control returns
+        except (OSError, TypeError, AttributeError, ValueError):
+            pass
+        _locked_close(self.lock, self.wlock, self.ser.close)
 
 
 class DosboxConnection(Connection):
@@ -197,28 +267,58 @@ class DosboxConnection(Connection):
 
     def __init__(self, host, port):
         from llra.transport import DosboxTransport
+        self.lock, self.wlock, self.closed = threading.Lock(), threading.Lock(), False   # as SerialConnection
         self.tp = DosboxTransport(host or "127.0.0.1", int(port))
         self.name = f"dosbox {host}:{port}"
         self.kind, self.target = "dosbox", f"{host}:{port}"
 
     def read(self, n, timeout):
         tp = self.tp
-        if not tp.buf:
-            tp._fill(timeout)
-            while tp._fill(0) and len(tp.buf) < n:
-                pass
-        out = bytes(tp.buf[:n])
-        del tp.buf[:n]
-        return out
+        end = time.monotonic() + max(0.0, timeout)
+        while True:
+            with self.lock:
+                if self.closed:
+                    raise ConnectionError("line closed")
+                try:
+                    if not tp.buf:
+                        tp._fill(_slice(timeout, end))
+                        while tp._fill(0) and len(tp.buf) < n:
+                            pass
+                except (OSError, ValueError) as e:      # select on a closed socket: ValueError
+                    if self.closed:
+                        raise ConnectionError("line closed") from e
+                    raise
+                if tp.buf:
+                    out = bytes(tp.buf[:n])
+                    del tp.buf[:n]
+                    return out
+            if time.monotonic() >= end:
+                return b""
 
     def write(self, data):
-        self.tp.write(data)
+        with self.wlock:
+            if self.closed:
+                raise ConnectionError("line closed")
+            try:
+                self.tp.write(data)
+            except (OSError, ValueError) as e:
+                if self.closed:
+                    raise ConnectionError("line closed") from e
+                raise
 
     def flush_input(self):
-        self.tp.drain()
+        with self.lock:
+            if self.closed:
+                raise ConnectionError("line closed")
+            self.tp.drain()
 
     def close(self):
-        self.tp.close()
+        self.closed = True
+        try:
+            self.tp.sock.shutdown(socket.SHUT_RDWR)      # a send waiting for the peer returns
+        except (OSError, ValueError):
+            pass
+        _locked_close(self.lock, self.wlock, self.tp.close)
 
 
 class ExecConnection(Connection):
@@ -243,36 +343,59 @@ class ExecConnection(Connection):
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", size[1], size[0], 0, 0))
         self.name = f"exec {argv[0]}"
         self.kind, self.target = "exec", " ".join(argv)
-        self.closed = False
-        self.lock = threading.Lock()
+        self.closed = False               # the program ended
+        self.shut = False                 # close() has begun (from any thread)
+        self.lock = threading.Lock()      # writes
+        self.rlock = threading.Lock()     # reads: close() waits for a running one (SLICE at most)
 
     def read(self, n, timeout):
-        if self.closed:
-            raise ConnectionError("the program ended")
-        r, _, _ = select.select([self.fd], [], [], max(0.0, timeout))
-        if not r:
-            return b""
-        try:
-            data = os.read(self.fd, n)
-        except OSError:
-            data = b""
-        if not data:
-            self.closed = True
-            raise ConnectionError("the program ended")
-        return data
+        end = time.monotonic() + max(0.0, timeout)
+        while True:
+            with self.rlock:
+                if self.shut:
+                    raise ConnectionError("line closed")
+                if self.closed:
+                    raise ConnectionError("the program ended")
+                r, _, _ = select.select([self.fd], [], [], _slice(timeout, end))
+                if r:
+                    try:
+                        data = os.read(self.fd, n)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        self.closed = True
+                        raise ConnectionError("line closed" if self.shut else "the program ended")
+                    return data
+            if time.monotonic() >= end:
+                return b""
 
     def write(self, data):
         with self.lock:
             view = memoryview(bytes(data))
             while view:
+                if self.shut:
+                    raise ConnectionError("line closed")
                 try:
                     k = os.write(self.fd, view)
                 except BlockingIOError:
-                    select.select([], [self.fd], [], 1.0)
+                    select.select([], [self.fd], [], SLICE)
                     continue
+                except OSError as e:
+                    if self.shut:
+                        raise ConnectionError("line closed") from e
+                    raise
                 view = view[k:]
 
+    def _close_fd(self):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
     def close(self):
+        self.shut = True
         if self.pid:
             try:
                 os.kill(self.pid, signal.SIGHUP)
@@ -289,10 +412,7 @@ class ExecConnection(Connection):
             except (ChildProcessError, ProcessLookupError):
                 pass
             self.pid = None
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
+        _locked_close(self.rlock, self.lock, self._close_fd)     # once, and not under a running read
 
 
 class ParityConnection(Connection):

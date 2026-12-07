@@ -34,10 +34,12 @@ class TelnetConnection:
         self.name = f"telnet {host}:{port}"
         self.term_type, self.size = term_type, size
         self.us, self.him = set(), set()     # options enabled on our side / the server's side
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()         # sending
+        self.rlock = threading.Lock()        # reading: close() waits for a running read (SLICE at most)
         self.state, self.sb = 0, bytearray()
         self.cr = False
-        self.closed = False
+        self.closed = False                  # the connection ended
+        self.shut = False                    # close() has begun (from any thread)
         self._send_cmd(WILL, BINARY)
         self._send_cmd(DO, BINARY)
         self._send_cmd(DO, SGA)
@@ -57,10 +59,10 @@ class TelnetConnection:
         c.name = "telnet client %s:%d" % peer[:2]
         c.term_type, c.size = "ANSI", (80, 25)
         c.us, c.him = set(), set()
-        c.lock = threading.Lock()
+        c.lock, c.rlock = threading.Lock(), threading.Lock()
         c.state, c.sb = 0, bytearray()
         c.cr = False
-        c.closed = False
+        c.closed = c.shut = False
         c.we_accept, c.he_accept = {BINARY, SGA, ECHO}, {BINARY, SGA}
         c.asked = set()
         for cmd, opt in ((WILL, ECHO), (WILL, SGA), (WILL, BINARY), (DO, BINARY), (DO, SGA)):
@@ -78,11 +80,18 @@ class TelnetConnection:
     # ---- sending
     def _raw(self, data):
         with self.lock:
-            self.sock.setblocking(True)
+            if self.shut:
+                raise ConnectionError("line closed")
             try:
-                self.sock.sendall(data)
-            finally:
-                self.sock.setblocking(False)
+                self.sock.setblocking(True)
+                try:
+                    self.sock.sendall(data)
+                finally:
+                    self.sock.setblocking(False)
+            except (OSError, ValueError) as e:
+                if self.shut:
+                    raise ConnectionError("line closed") from e
+                raise
 
     def _send_cmd(self, cmd, opt):
         self._raw(bytes([IAC, cmd, opt]))
@@ -172,19 +181,29 @@ class TelnetConnection:
 
     def read(self, n, timeout):
         import time
+        from .connection import _slice
         end = time.monotonic() + max(0.0, timeout)
         while True:
-            if self.closed:
-                raise ConnectionError("the remote closed the connection")
-            r, _, _ = select.select([self.sock], [], [], max(0.0, end - time.monotonic()))
-            if r:
+            with self.rlock:
+                if self.shut:
+                    raise ConnectionError("line closed")
+                if self.closed:
+                    raise ConnectionError("the remote closed the connection")
                 try:
-                    data = self.sock.recv(min(max(n, 1), 65536))
-                except BlockingIOError:
+                    r, _, _ = select.select([self.sock], [], [], _slice(timeout, end))
                     data = None
+                    if r:
+                        try:
+                            data = self.sock.recv(min(max(n, 1), 65536))
+                        except BlockingIOError:
+                            pass
+                except (OSError, ValueError) as e:     # select on a closed socket: ValueError
+                    if self.shut:
+                        raise ConnectionError("line closed") from e
+                    raise
                 if data == b"":
                     self.closed = True
-                    raise ConnectionError("the remote closed the connection")
+                    raise ConnectionError("line closed" if self.shut else "the remote closed the connection")
                 if data:
                     out = self._parse(data)
                     if out:
@@ -203,8 +222,17 @@ class TelnetConnection:
         self.close()
 
     def close(self):
+        from .connection import _locked_close
+        self.shut = True
         try:
-            self.sock.close()
-        except OSError:
+            self.sock.shutdown(socket.SHUT_RDWR)      # a send waiting for the peer returns
+        except (OSError, ValueError):
             pass
+
+        def close_sock():
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        _locked_close(self.rlock, self.lock, close_sock)
         self.closed = True

@@ -162,6 +162,7 @@ class Driver(unittest.TestCase):
                 return len(data)
         c = object.__new__(SerialConnection)
         c.ser, c.uart, c.flow, c.writing, c.suspended = Ser(), True, "dsrdtr", 0, False
+        c.lock, c.wlock, c.closed = threading.Lock(), threading.Lock(), False
         t = threading.Thread(target=c.write, args=(b"x" * 40,))
         t.start()
         time.sleep(0.2)

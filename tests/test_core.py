@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -408,6 +409,68 @@ class Terminal(CoreCase):
         self.assertEqual((got["flow"]["soft"], got["flow"]["paused"], got["flow"]["text"]),
                          ("ours", False, "XON/XOFF ok"))
         self.c.delete("/api/tasks/%d" % t["id"])
+
+    def test_line_closed_while_receiving(self):
+        """A serial terminal session receiving all the time: reconnects and a hang up go on without a
+        reader crash; the line closed under the reader shows as disconnected (state and event), and
+        Connect works again."""
+        import tty
+        master, slave = os.openpty()
+        tty.setraw(master)
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        stop = threading.Event()
+
+        def feed():
+            while not stop.is_set():
+                try:
+                    os.write(master, b"line noise 0123456789\r\n")
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    return
+                time.sleep(0.001)
+        th = threading.Thread(target=feed, daemon=True)
+        th.start()
+
+        def done():
+            stop.set()
+            th.join(2)
+            os.close(master)
+            os.close(slave)
+        self.addCleanup(done)
+        escaped, old = [], threading.excepthook
+        threading.excepthook = escaped.append
+        self.addCleanup(setattr, threading, "excepthook", old)
+        name = os.ttyname(slave)
+        tid = self.c.post("/api/tasks", {"type": "terminal", "target": name, "baud": 9600})["task"]["id"]
+        self.wait_state(tid, ("connected",), 20)
+        task = self.core.tasks[tid]
+
+        def flowing():
+            n = task.io[0]
+            return until(lambda: task.io[0] > n + 100, 10, "data")
+        flowing()
+        for i in range(20):
+            before = task.term.conn
+            self.c.act(tid, "connect", target=name)
+            until(lambda: task.term.conn is not before and task.term.conn is not None, 10, "the new line")
+            time.sleep(0.01 * (i % 5))
+        self.c.act(tid, "hangup")
+        flowing()
+        for i in range(10):
+            task.term.conn.close()              # closed under the reader
+            self.wait_state(tid, ("disconnected",), 10)
+            ev = [e for e in self.events(tid, "state") if e.get("state") == "disconnected"][-1]
+            self.assertEqual(ev["text"], "disconnected: line closed")
+            self.c.act(tid, "connect", target=name)
+            self.wait_state(tid, ("connected",), 10)
+            flowing()
+        self.assertTrue(task.term.thread.is_alive())
+        self.assertEqual(escaped, [])
+        self.c.delete("/api/tasks/%d" % tid)
+        self.wait_state(tid, ("closed",))
+        self.assertEqual(escaped, [])
 
     def test_session_look(self):
         """The look is the session's: from a phonebook entry's look=, changed by the look action for every

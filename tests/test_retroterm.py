@@ -13,6 +13,7 @@ import socket
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -273,6 +274,182 @@ class Lines(unittest.TestCase):
         finally:
             os.close(master)
             os.close(slave)
+
+    def _pty_feeder(self):
+        """A pty pair with the master side sending text all the time (until cleanup); -> slave's name."""
+        import tty
+        master, slave = os.openpty()
+        tty.setraw(master)
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        stop = threading.Event()
+
+        def feed():
+            while not stop.is_set():
+                try:
+                    os.write(master, b"line noise 0123456789\r\n")
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    return
+                time.sleep(0.001)
+        th = threading.Thread(target=feed, daemon=True)
+        th.start()
+
+        def done():
+            stop.set()
+            th.join(2)
+            os.close(master)
+            os.close(slave)
+        self.addCleanup(done)
+        return os.ttyname(slave)
+
+    def _excepthook(self):
+        """Exceptions that escape a thread, collected (the hook restored at cleanup)."""
+        escaped, old = [], threading.excepthook
+        threading.excepthook = lambda args: escaped.append(args)
+        self.addCleanup(setattr, threading, "excepthook", old)
+        return escaped
+
+    def test_serial_closed_while_reading(self):
+        """A serial line closed by another thread while the reader is in pyserial's read (hang up,
+        reconnect, line settings, session close): the read ends with ConnectionError, nothing escapes."""
+        from retroterm.connection import open_connection
+        name = self._pty_feeder()
+        self._close_race(lambda: open_connection(name, baud=9600, framing="8N1"), 200)
+
+    def test_other_lines_closed_while_reading(self):
+        """The same on a program's pty (exec:) and on Telnet, both receiving all the time."""
+        from retroterm.connection import open_connection
+        from retroterm.telnet import TelnetConnection
+        self._close_race(lambda: open_connection("exec:yes line noise"), 50)
+        stop = threading.Event()
+        ends = []
+
+        def telnet():
+            a, b = socket.socketpair()
+            b.setblocking(False)
+            ends.append(b)
+            return TelnetConnection("pair", sock=a)
+
+        def feed():
+            while not stop.is_set():
+                for b in list(ends):
+                    try:
+                        b.send(b"line noise\r\n")
+                        b.recv(65536)
+                    except OSError:
+                        pass
+                time.sleep(0.001)
+        th = threading.Thread(target=feed, daemon=True)
+        th.start()
+        try:
+            self._close_race(telnet, 50)
+        finally:
+            stop.set()
+            th.join(2)
+            for b in ends:
+                b.close()
+
+    def _close_race(self, make, rounds):
+        escaped = self._excepthook()
+        for i in range(rounds):
+            c = make()
+            errors = []
+
+            def reader():
+                try:
+                    while True:
+                        c.read(4096, 0.05 if i % 2 else 2.0)
+                except ConnectionError as e:
+                    errors.append(e)
+            th = threading.Thread(target=reader)
+            th.start()
+            time.sleep(0.002 * (i % 7))
+            c.close()
+            th.join(3)
+            self.assertFalse(th.is_alive(), "read %d still running after close" % i)
+            self.assertEqual([str(e) for e in errors], ["line closed"], "read %d" % i)
+            with self.assertRaises(ConnectionError):
+                c.write(b"x")
+        self.assertEqual(escaped, [])
+
+    def test_reader_survives_a_closed_line(self):
+        """The terminal's reader on a serial line closed under it, 200 times: the line shows disconnected,
+        the reader goes on, Connect works again; a line replaced (reconnect) while read is no error."""
+        from retroterm.connection import open_connection
+        from retroterm.terminal import Terminal
+        name = self._pty_feeder()
+        escaped = self._excepthook()
+        t = Terminal(None, Screen(), "cp437", "ansi", auto_transfer=False)
+        t.start()
+        self.addCleanup(t.stop)
+        for i in range(200):
+            c = open_connection(name, baud=9600, framing="8N1")
+            t.connect(c)
+            time.sleep(0.002 * (i % 7))
+            if i % 2:
+                t.connect(open_connection(name, baud=9600, framing="8N1"))    # the old one closed by connect
+                time.sleep(0.002 * (i % 5))
+                t.conn.close()
+            else:
+                c.close()
+            end = time.monotonic() + 3
+            while t.conn is not None and time.monotonic() < end:
+                time.sleep(0.005)
+            self.assertIsNone(t.conn, "round %d" % i)
+            self.assertEqual(t.message, "disconnected: line closed", "round %d" % i)
+            self.assertTrue(t.thread.is_alive(), "round %d" % i)
+        t.connect(open_connection(name, baud=9600, framing="8N1"))
+        t.hangup()                                  # a serial line: DTR dropped for a second, the line kept
+        t.clear_screen()
+        end = time.monotonic() + 5
+        while not any("line noise" in text(t.s, r) for r in range(t.s.rows)) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertTrue(any("line noise" in text(t.s, r) for r in range(t.s.rows)))
+        self.assertIsNotNone(t.conn)
+        self.assertEqual(escaped, [])
+
+    def test_reader_survives_an_unexpected_error(self):
+        """Any error out of a line's read: the line shows disconnected with its text, the reader goes on."""
+        from retroterm.terminal import Terminal
+
+        class Broken:
+            closed = False
+
+            def read(self, n, timeout):
+                raise RuntimeError("broken line")
+
+            def close(self):
+                self.closed = True
+
+        class Talking:
+            def read(self, n, timeout):
+                time.sleep(0.01)
+                return b"hello\r\n"
+
+            def close(self):
+                pass
+        escaped = self._excepthook()
+        t = Terminal(None, Screen(), "cp437", "ansi", auto_transfer=False)
+        t.start()
+        self.addCleanup(t.stop)
+        b = Broken()
+        with self.assertLogs("retroterm", "ERROR"):          # the traceback goes to the log
+            t.connect(b)
+            end = time.monotonic() + 3
+            while t.conn is not None and time.monotonic() < end:
+                time.sleep(0.01)
+        self.assertIsNone(t.conn)
+        self.assertEqual(t.message, "disconnected: broken line")
+        self.assertTrue(b.closed)
+        self.assertTrue(t.thread.is_alive())
+        t.connect(Talking())
+        end = time.monotonic() + 3
+        while "hello" not in text(t.s, 0) and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(text(t.s, 0), "hello")
+        self.assertEqual(escaped, [])
 
     def test_targets_and_phonebook(self):
         from retroterm import phonebook

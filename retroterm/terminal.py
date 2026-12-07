@@ -243,29 +243,49 @@ class Terminal:
 
     def _reader(self):
         while not self.stopped:
-            try:
-                job = self.jobs.get_nowait()
-            except queue.Empty:
-                job = None
-            if job is not None:
-                if job.get("kind") == "host":
-                    self.run_host(job)
-                else:
-                    self._run(job)
-                continue
             conn = self.conn
-            if conn is None:
-                time.sleep(0.05)
-                continue
             try:
-                data = conn.read(4096, 0.05)
-            except (OSError, ConnectionError) as e:
-                if conn is self.conn:
-                    self.conn = None
-                    self.set_message(f"disconnected: {e}")
-                continue
-            if data:
-                self.feed(data)
+                self._reader_step()
+            except Exception as e:          # noqa: BLE001 - the reader stays: Connect works again
+                log.exception("terminal reader")
+                self._line_lost(conn, e, close=True)
+                time.sleep(0.05)
+
+    def _reader_step(self):
+        try:
+            job = self.jobs.get_nowait()
+        except queue.Empty:
+            job = None
+        if job is not None:
+            if job.get("kind") == "host":
+                self.run_host(job)
+            else:
+                self._run(job)
+            return
+        conn = self.conn
+        if conn is None:
+            time.sleep(0.05)
+            return
+        try:
+            data = conn.read(4096, 0.05)
+        except (OSError, ConnectionError) as e:
+            self._line_lost(conn, e)
+            return
+        if data:
+            self.feed(data)
+
+    def _line_lost(self, conn, e, close=False):
+        """The line failed: shown as disconnected with why (the message first: the core reads both); a line
+        already replaced or hung up is no news. close: an unexpected error, the line is let go."""
+        if conn is None or conn is not self.conn:
+            return
+        self.set_message(f"disconnected: {e}")
+        self.conn = None
+        if close:
+            try:
+                conn.close()
+            except Exception:           # noqa: BLE001 - it failed already
+                pass
 
     def feed(self, data):
         """Received bytes: capture, auto-start detection, the emulation."""
