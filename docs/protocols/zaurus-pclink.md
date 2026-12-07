@@ -1,6 +1,6 @@
 # Sharp Zaurus ZR-5000 / ZR-5800: PC Link over a serial cable
 
-This document describes the protocol a PC uses to copy files to and from a Sharp Zaurus ZR-5000 or ZR-5800 in its PC Link mode, over the serial cable: the line, the packets, one block, streams and commands, how to stop a stream, the session, the file commands, the status reply and the reply strings. The database commands (`ZRDA ...`), program install and backup are only listed at the end.
+This document describes the protocol a PC uses to copy files to and from a Sharp Zaurus ZR-5000 or ZR-5800 in its PC Link mode, over the serial cable: the line, the packets, one block, streams and commands, how to stop a stream, the session, the file commands, the status reply, the reply strings and the database files. The other database commands (`ZRDA ...`), program install and backup are only listed at the end.
 
 Certainty markers:
 - No marker: behaviour of the original PC software and the Zaurus that a compatible implementation must match.
@@ -208,20 +208,90 @@ Zaurus: ENQ ... [block FFFF: "SYSTEM.INF 240000" + 36 bytes + 1A]
 PC:     SYN ... ACK
 ```
 
-## 11. Not covered here
+## 11. Database files
+
+The Zaurus keeps its databases in files that `FILE DIR` lists and `FILE RECEIVE` copies like any other: `.BOX` (the records), `.IDX`, `.FDX` and `.TDX` (indexes), `SYSTEM.INF` and `CLIP.SYS`. This section describes the `.BOX` layout as PC software of the time reads and writes it. **Observed:** the `.BOX` files of a ZR-5800 follow it. Offsets count from the file's first byte (FFh), the first byte after the `NAME SSSSSS` header of `FILE RECEIVE`. Numbers are little endian unless said otherwise.
+
+### 11.1 Header and field table
+
+| offset | size | value |
+|---|---|---|
+| 0 | 4 | `FF 00 10 03`. A reader needs only byte 3 = 03h. |
+| 4 | 3 | (end of the field table) − 4 |
+| 7 | 3 | (offset of the field count) − 4 = 11h |
+| 0Ah | 3 | (offset of the record index, just after the `00 00` that ends the records) − 4. Equal to offset 4: no records. **Observed:** a ZR-5800 leaves it 0 in some files, so a reader cannot rely on it. |
+| 0Dh | 6 | 0 |
+| 13h | 2 | Application id: SCHEDULE 01h, ANN1/ANN2 02h, BIRTHDAY 03h, TODO 04h, TEL1-3 06h, USER1-3 07h, NOTE 08h, INK 09h, OUTLINE 0Ah, FILER 0Bh, SPST 0Ch, SCRAP 20h. **Unknown:** the ids of the other files. |
+| 15h | 1 | Number of fields: the application's own plus ATTR and PCID |
+| 16h | | Field table: per field `u16 len`, `u8 type`, `code[4]`, then the title (`len − 5` bytes, no NUL) |
+
+Field types: 01h text, 02h image, 03h ink, 04h date, 06h flag, 07h annual rule (ANN2), 08h PCID, 09h binary, 0Ah number, 0Ch link. A reader identifies a field by its code, not by its type. **Observed:** a ZR-5800's files carry the types above for all codes but FOLD, OATR, USNO, UFI1-3 and UFT1-3.
+
+### 11.2 Records
+
+From the end of the field table, until a record id 0:
+- `u16 id`, `u16 len` (the bytes after this word), 01h, `u8 n` (at most 20h), then n values in field-table order.
+- Each value has a length prefix: a byte below 80h is the length; otherwise the length is `((b & 7Fh) << 8) | next` (15 bits, big endian). Then the data.
+- `len` = 2 + the prefixes and the data. Values missing at the end are empty.
+- Records with an id of FF00h or more are not records.
+- After the `00 00` comes the record index: `u16 (3n+6)`, `u16 k`, `01 00 00`, n 3-byte offsets (one per block of 2^k ids), `FF FF 0F`, then zeros up to 768 bytes. A file without records ends with `06 00 01 00 01 00 00 FF FF 0F` and 768 zero bytes, and its offset 0Ah equals offset 4. **Observed:** some files end right after the field table, with no records and no index.
+
+### 11.3 Dates (5 bytes)
+
+As a 40-bit number v: year = bits 28..35 + 1900 (FFh = none), month = bits 24..27 (13 or more = none), day = bits 19..23 (0 = none), hour = bits 14..18 (1Fh = no time), minute = bits 8..13; bits 0..7 are not used. This holds for TIM1, TIM2, ALRM, DATE, HIST and TIMN. **Observed:** for FLTM (PC-FILES) it gives the day the file was sent. ANN1 uses the month and the day only. ANN2 (type 07h) is a rule: month = `b1 & 0Fh`, week = `(b0 >> 4) & 7`, weekday = `b0 & 7`. **Unknown:** the other date fields (MNTH, the mail and cc:Mail times); linkback shows them as hex.
+
+### 11.4 PC-FILES (MAILFILE.BOX)
+
+**Observed** fields: ATTR, PCID, FLAT, LDST, LDNX, FLTM, FLTP (`BINARY` or `TEXT`), FLDT (the title, e.g. the file name), FLDD (a description), LDOF, LDSZ (4 bytes, the size) and LDDB (the file's bytes, raw). **Observed:** two files sent with `ZRDA SEND` (252 and 1446 bytes) each became one record with LDNX empty and LDST = 1 in both. A file can also be a chain of records linked by LDNX (a record id, 0 = end), as another Zaurus program writes them; then its data is the LDDB of each record along the chain. **Unknown:** what LDST means; how a ZR-5800 keeps a file larger than one value can hold (the length prefix has 15 bits; PC software of the time allows 16 KB) and what LDSZ holds then. linkback lists every entry and copies one only when its data has the size LDSZ gives and its chain ends.
+
+### 11.5 FILER.BOX and the .FDX names
+
+FILER.BOX's records are the folders, in file order (row 0, 1, ...): FOLD (the title), FNAM (a 6-character stem; `FILER1` when empty), then one flag per application: FSCH, FBIR, FAN1, FAN2, FTOD, FTL1-3, FUS1-3, FINK, FNOT, FOUT. A folder's index for one application is the file `<FNAM>` + the byte `80h + row` + the application's letter + `.FDX`, with the letters A..N in the flag order (A = Schedule ... N = Outline). **Observed:** a ZR-5800 has `INBOX1` (row 18), `SERCH1` (row 24) and `GERBG1` (row 25), e.g. `SERCH1` 98h `A.FDX`. **Unknown:** what the flag bytes hold on file.
+
+### 11.6 One PC-FILES record: ZRDA SEND
+
+`ZRDA SEND`, the ACK, then this stream, then `ZRSYST ERROR`, whose reply must be `NG XPROT 00` (**Observed**):
+
+```
+"I","SCRT","HIST","PCID","FLAT","FLTM","FLTP","FLDT","FLDD","LDSZ","LDDB"
+"F","S1:MAILFILE.BOX"
+"T","ATTRIBUTE","","PCID","DATA-ATTR","ATTACH-DATE","ATTACH-TYPE","ATTACH-TITLE","DESCRIPTION","ATTACH-SIZE","ATTACH-DATA"
+"D"," ","0","","01","20261207      ","BINARY","HELLO.BIN","HELLO.BIN","fc000000","<data>"
+```
+
+- Lines end with CR LF and the stream with 1Ah; a `"` inside a value is doubled.
+- FLTM is `YYYYMMDD` and six spaces. LDSZ is the size as 8 hex digits with the byte pairs reversed (`fc000000` = 252).
+- `<data>` is the file as text, 3 bytes a, b, c to 4 characters `a&63, b&63, c&63, (a>>6)<<4 | (b>>6)<<2 | c>>6` from `012345ABCDEFGHIJKLMNOPQRSTUVWXYZ6789:;abcdefghijklmnopqrstuvwxyz`; a tail of 1 or 2 bytes becomes 2 or 3 characters.
+- The title is in the Zaurus character set (section 11.7).
+- **Observed:** with SCRT and HIST both `" "` a ZR-5800 answered `NG XPROT C9` (most likely for HIST, which PC software keeps to 0..3); with SCRT, HIST and PCID all empty `C8`; without those three columns `C7`.
+
+**Observed:** `ZRDA SEND` always adds a record, so the same title twice gives two entries. Deleting or replacing one record takes `ZRDA DELETE PCID ENTRY` or `ZRDA SEND MODIFY` (**Unknown:** their arguments); linkback does neither.
+
+### 11.7 Character set
+
+Text in the databases and file names uses the Zaurus's own character set. Sharp's PC software converts Windows text to it with a table of 128 entries (Windows byte 80h+i to a Zaurus byte), and CR LF to 1Fh, the Zaurus line break. `fonts/map-device-zaurus.json` (codepage `zaurus`) is that table turned around, with the Windows side read as cp1252:
+- Zaurus FEh has two Windows sources (BEh and FEh); it reads as ¾.
+- No Windows byte maps to Zaurus FFh; it reads as U+F0FF so that names keep their bytes.
+- Zaurus C1h, C3h, D0h, D8h and DDh come from Windows bytes that cp1252 leaves undefined; they read as C1 control characters.
+- **Unknown:** whether the Zaurus screen shows the same characters.
+
+## 12. Not covered here
 
 - `FILE INSTALL 0200 S1:NAME.ZPM`: installs a program (the stream as for `FILE SEND`; results `NG INSTALL xx`), and the flash-card install with its helper program.
-- `ZRDA ...`: the databases (PC-FILES, Calendar, Contacts, Notes, ...) as CSV-like IDX streams.
+- `ZRDA ...`: the databases (PC-FILES, Calendar, Contacts, Notes, ...) as CSV-like IDX streams, except `ZRDA SEND` of one PC-FILES record (section 11.6).
 - `ZRSYST RECEIVE WIZARD`, `ZRSYST RECEIVE USER`, `ZRSYST SEND/RECEIVE/DELETE PC_NAME`.
 - Backup and restore of the database files.
 - The infrared mode (no packets; raw bytes ended by 1Ah).
 
-## 12. Open questions
+## 13. Open questions
 
 - The difference between the wake answers F4h and F5h, and the meaning of the 13 wake bytes.
 - The meaning of the constant `0200` in the `FILE` commands.
 - Status bits 2, 3 and 4 and the status's fourth line.
 - What `ZRSYST RESET` does on the Zaurus.
-- The Zaurus character table for passwords (and file names) beyond ASCII.
+- The Zaurus character table for passwords beyond ASCII, and whether the screen shows the characters of section 11.7.
 - The reply to `FILE RECEIVE` of a missing file and to `FILE DIR` of a drive without a card.
+- The PC-FILES fields LDST and LDOF; how a large file is kept (chained records?) and what LDSZ holds then.
+- The arguments of `ZRDA DELETE PCID ENTRY` and `ZRDA SEND MODIFY`.
+- The FILER.BOX flag bytes, the application ids of the non-application files, and the date fields not in section 11.3.
 - The ZR-5000 (only a ZR-5800 has been observed).

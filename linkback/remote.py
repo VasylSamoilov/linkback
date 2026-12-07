@@ -32,7 +32,7 @@ KINDS = {"llra": "HP 200LX / DOS PC (LapLink Remote Access 2.11)",
          "zaurus": "Sharp Zaurus PC Link (ZR-5000/5800)"}
 SHORT = {"llra": "LLRA", "ll6": "LapLink 6 DOS", "winpeer": "LapLink for Windows", "tcport": "Total Commander",
          "zaurus": "Zaurus"}
-DEFAULT_CP = {"llra": "cp437", "ll6": "cp437", "winpeer": "cp437", "tcport": "cp1252", "zaurus": "cp437"}
+DEFAULT_CP = {"llra": "cp437", "ll6": "cp437", "winpeer": "cp437", "tcport": "cp1252", "zaurus": "zaurus"}
 SPEEDS = {"llra": ("115200", "57600", "38400", "19200"), "ll6": ("115200", "57600", "38400", "19200", "9600"),
           "winpeer": ("115200", "57600", "38400", "19200", "9600"), "tcport": (), "zaurus": ()}
 
@@ -43,10 +43,11 @@ class Cancelled(Exception):
 
 def codepages(kind):
     """Codepages the user can choose for the remote names of a kind (the Windows peer takes Python codecs
-    only; the others also the palmtop's own sets and the other maps in fonts/)."""
+    only; the others also the palmtop's own sets and the other maps in fonts/; the Zaurus its own set
+    first)."""
     if kind == "winpeer":
         return list(STANDARD)
-    out = []
+    out = ["zaurus"] if kind == "zaurus" else []           # the Zaurus's own set (names and data only)
     for names in list_codepages().values():
         out += [n for n in names if n not in out]
     return out
@@ -75,11 +76,12 @@ class Params:
 
 
 class Item:
-    """One directory entry. size: None when not known (a Zaurus listing); mtime: a datetime or None."""
-    __slots__ = ("name", "size", "mtime", "attr")
+    """One directory entry. size: None when not known (a Zaurus listing); mtime: a datetime or None; info:
+    a short text shown in place of the attributes (a Zaurus database's record count)."""
+    __slots__ = ("name", "size", "mtime", "attr", "info")
 
-    def __init__(self, name, size=0, mtime=None, attr=0):
-        self.name, self.size, self.mtime, self.attr = name, size, mtime, attr
+    def __init__(self, name, size=0, mtime=None, attr=0, info=None):
+        self.name, self.size, self.mtime, self.attr, self.info = name, size, mtime, attr, info
 
     @property
     def is_dir(self):
@@ -87,6 +89,8 @@ class Item:
 
     @property
     def attr_text(self):
+        if self.info is not None:
+            return self.info
         return fmt_attr(self.attr)[1:]          # R H S A, "-" where not set
 
     def __repr__(self):
@@ -794,14 +798,31 @@ class TcFS(RemoteFS):
             raise e
 
 
+ZAURUS_FOLDERS = ("PC Files", "Databases", "System files")
+PC_FILES, DATABASES, SYSTEM_FILES = ZAURUS_FOLDERS
+ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
 class ZaurusFS(RemoteFS):
     """A Sharp Zaurus in PC Link mode (pclink). Drives S1: (the unit) and S2: (the memory card, when the
-    status shows one); paths are "S1:\\NAME" here and "S1:NAME" on the wire. The Zaurus keeps its files
-    flat: no folders, and PC Link has no rename. A listing has names only: a size is None (not known) until
-    read_size (pclink's size probe, one request a file: the "sizes" step of a transfer) or our own copy
-    learns it; sizes are kept for the session and updated by our own copies and deletes (in PC Link mode
-    only the PC changes files). doing: what the link does now, for the status line. Every command and its
-    result goes to events as a "request"."""
+    status shows one); paths are "S1:\\..." here and "S1:NAME" on the wire. The Zaurus keeps its files flat;
+    S1: shows three folders of ours:
+
+        PC Files      the records of MAILFILE.BOX (the Zaurus's PC-FILES) as files: name, size and date from
+                      the record. Listing it reads MAILFILE.BOX (FILE RECEIVE); a copy to the PC writes the
+                      record's data; a copy to it adds a record (ZRDA SEND). An entry cannot be deleted or
+                      replaced over the link yet.
+        Databases     one CSV per application .BOX (Schedule, To Do, Tel 1, ...), read-only. Listing it asks
+                      FILE DIR only; a .BOX is read when its size is read (its CSV size and record count) or
+                      it is copied.
+        System files  the files FILE DIR lists, raw: copy both ways, delete, Read sizes.
+
+    S2: lists its files raw. PC Link has no rename. A raw listing has names only: a size is None (not known)
+    until read_size (pclink's size probe, one request a file: the "sizes" step of a transfer) or our own copy
+    learns it; sizes and the database files read are kept for the session and updated by our own copies and
+    deletes (in PC Link mode only the PC changes files). doing: what the link does now, for the status line.
+    Every command and its result goes to events as a "request"."""
     kind = "zaurus"
     caps = frozenset({"free", "cancel_mid_file", "sizes"})
     timing = None                       # pclink.link.Timing (tests: shorter waits)
@@ -811,6 +832,10 @@ class ZaurusFS(RemoteFS):
         from pclink.client import Client
         from pclink.link import Link
         self.sizes = {}
+        self.boxes = {}                 # (drive, NAME.BOX): zdb.Box, read this session
+        self.pcfiles = {}               # drive: {shown name: zdb.PcFile}
+        self.pc_stale = set()           # drives whose PC Files changed since MAILFILE.BOX was read
+        self.pc_added = {}              # drive: names added since then (upper)
         self.opened = False
         self.tp = count_io(open_pclink_port(self.p.port), self.counts, reads=("read",), writes=("write",))
         try:
@@ -862,21 +887,34 @@ class ZaurusFS(RemoteFS):
         finally:
             self.doing = ""
 
-    # paths: "S1:\\NAME"
+    # paths: "S1:\\FOLDER\\NAME", "S2:\\NAME"
     @staticmethod
     def split(path):
+        """(drive, folder, name): folder None for S1:'s root, one of ZAURUS_FOLDERS, SYSTEM_FILES on S2:;
+        name "" for a folder."""
         from pclink.client import ZaurusError
         d, sep, rest = path.partition(":")
         if not sep or not d:
-            raise ValueError("%s: not a Zaurus path (S1:\\NAME)" % path)
-        name = rest.lstrip("\\/")
-        if "\\" in name or "/" in name:
-            raise ZaurusError("%s: the Zaurus has no folders" % path)
-        return d.upper() + ":", name
+            raise ValueError("%s: not a Zaurus path (S1:\\FOLDER\\NAME)" % path)
+        drive = d.upper() + ":"
+        parts = [p for p in rest.replace("/", "\\").split("\\") if p]
+        if drive != "S1:":
+            if len(parts) > 1:
+                raise ZaurusError("%s: the Zaurus has no folders" % path)
+            return drive, SYSTEM_FILES, parts[0] if parts else ""
+        if not parts:
+            return drive, None, ""
+        folder = next((f for f in ZAURUS_FOLDERS if f.upper() == parts[0].upper()), None)
+        if folder is None or len(parts) > 2:
+            raise ZaurusError("%s: no such folder (S1: has %s)" % (path, ", ".join(ZAURUS_FOLDERS)))
+        return drive, folder, parts[1] if len(parts) > 1 else ""
 
     def parent(self, path):
         p = path.rstrip("\\")
-        return None if p.endswith(":") else p.partition(":")[0] + ":\\"
+        if p.endswith(":"):
+            return None
+        head = p.rsplit("\\", 1)[0]
+        return head + "\\" if head.endswith(":") else head
 
     def home(self):
         return "S1:\\"
@@ -904,19 +942,44 @@ class ZaurusFS(RemoteFS):
             return None
 
     def listdir(self, path):
-        """The names at once (FILE DIR); sizes as far as known, else None (read_size)."""
-        drive, name = self.split(path)
+        """S1:'s root: our three folders (no request). System files and S2:: the names at once (FILE DIR),
+        sizes as far as known, else None (read_size). PC Files: MAILFILE.BOX read (once a session, again
+        after a copy to it). Databases: FILE DIR; size (the CSV's) and record count once the .BOX was read."""
+        drive, folder, name = self.split(path)
         if name:
-            raise NotADirectoryError("%s: the Zaurus has no folders" % path)
+            raise NotADirectoryError("%s: not a folder" % path)
+        if folder is None:
+            return [Item(f, 0, None, A_DIR) for f in ZAURUS_FOLDERS]
+        if folder == PC_FILES:
+            return [Item(n, f.size, self._when(f.date), 0) for n, f in self._pc(drive).items()]
         names = self._doing("listing %s" % drive, self.c.dir, drive)
         here = {(drive, n.upper()) for n in names}
         for k in [k for k in self.sizes if k[0] == drive and k not in here]:
             del self.sizes[k]
+        if folder == DATABASES:
+            from pclink import zdb
+            out = []
+            for n in names:
+                if n.upper() not in zdb.APPS:
+                    continue
+                box = self.boxes.get((drive, n.upper()))
+                out.append(Item(zdb.app_name(n) + ".csv", len(self._csv(box)) if box else None, None, 0,
+                                None if box is None else "%d record%s" % (len(box.records),
+                                                                         "s" * (len(box.records) != 1))))
+            return out
         return [Item(n, self.sizes.get((drive, n.upper())), None, 0) for n in names]
 
     def read_size(self, path):
-        """One file's size by pclink's size probe (kept for the session)."""
-        drive, name = self.split(path)
+        """System files: one file's size by pclink's size probe. Databases: the .BOX read, its CSV's size.
+        PC Files: the size from the record. Kept for the session."""
+        from pclink.client import ZaurusError
+        drive, folder, name = self.split(path)
+        if not name:
+            raise ZaurusError("%s: a folder" % path)
+        if folder == PC_FILES:
+            return self._pc_file(drive, name).size
+        if folder == DATABASES:
+            return len(self._csv(self._box(drive, self._db_file(name))))
         size = self.sizes[(drive, name.upper())] = self._doing("reading the size of %s" % name, self.c.size,
                                                                 name, drive)
         return size
@@ -933,8 +996,15 @@ class ZaurusFS(RemoteFS):
         raise ZaurusError("PC Link cannot rename a file (copy it and delete the old one)")
 
     def delete(self, path):
-        drive, name = self.split(path)
-        self.sizes.pop((drive, name.upper()), None)
+        from pclink.client import ZaurusError
+        drive, folder, name = self.split(path)
+        if not name:
+            self.mkdir(path)
+        if folder == PC_FILES:
+            raise ZaurusError("%s: deleting a PC Files entry is not supported on the Zaurus yet" % name)
+        if folder == DATABASES:
+            raise ZaurusError("%s: the databases are read-only here" % name)
+        self._forget(drive, name)
         self._doing("deleting %s" % name, self.c.delete, name, drive)
 
     def remove(self, path, is_dir):
@@ -943,11 +1013,109 @@ class ZaurusFS(RemoteFS):
         self.delete(path)
 
     def local_name(self, name):
+        """Upper-case names as lower-case Linux names, as for LLRA (ASCII letters only, so that the bytes
+        come back the same: Zaurus names hold bytes such as 98 in .FDX names); a name with lower-case letters
+        (ours: "Schedule.csv") as it is; a PC Files entry shown with its record id ("NAME (#5)") as NAME."""
         local_name_check(name)
-        return name.lower()             # upper-case names as lower-case Linux names, as for LLRA
+        base, sep, rid = name.rpartition(" (#")
+        if sep and rid.endswith(")") and rid[:-1].isdigit() and base:
+            name = base
+        if any("a" <= c <= "z" for c in name):
+            return name
+        return name.translate(ASCII_LOWER)
 
     def names_for(self, names):
-        return {v: k for k, v in dos_names(names, self.cp).items()}
+        """8.3 upper-case names (NAME~1.EXT aliases where needed); a name that is 8.3 once its ASCII letters
+        are upper case keeps its other letters as they are."""
+        from llra.server import is_83
+        out = {v: k for k, v in dos_names(names, self.cp).items()}
+        extra = frozenset(ch for ch in self.cp.table[0x80:] if ch.isalnum())
+        for n in names:
+            up = n.translate(ASCII_UPPER)
+            if up != out.get(n) and is_83(up, extra) and self.cp.can_encode(up) and up not in out.values():
+                out[n] = up
+        return out
+
+    # the database files
+    def _forget(self, drive, name):
+        """A raw file changed or went: what was read from it goes."""
+        from pclink import zdb
+        self.sizes.pop((drive, name.upper()), None)
+        self.boxes.pop((drive, name.upper()), None)
+        if name.upper() == zdb.PCFILES:
+            self.pcfiles.pop(drive, None)
+            self.pc_added.pop(drive, None)
+            self.pc_stale.discard(drive)
+
+    def _fetch(self, drive, name, progress=None):
+        """A whole database file (FILE RECEIVE), with "reading NAME 3/12 KB" as the link's doing text."""
+        def step(done, total):
+            self.sizes[(drive, name.upper())] = total
+            self.doing = "reading %s %d/%d KB" % (name, done // 1024, (total + 1023) // 1024)
+            return progress(done, total) if progress is not None else True
+        return self._doing("reading %s" % name, self.c.fetch, name, drive, step)
+
+    def _box(self, drive, file, progress=None):
+        from pclink import zdb
+        key = (drive, file.upper())
+        if key not in self.boxes:
+            self.boxes[key] = zdb.parse_box(self._fetch(drive, file, progress))
+        return self.boxes[key]
+
+    def _csv(self, box):
+        from pclink import zdb
+        return zdb.to_csv(box, self.cp.decode).encode("utf-8")
+
+    @staticmethod
+    def _db_file(name):
+        """"Tel 1.csv" -> "TEL1.BOX"."""
+        from pclink import zdb
+        from pclink.client import NotFound
+        f = next((f for f in zdb.APPS if (zdb.app_name(f) + ".csv").upper() == name.upper()), None)
+        if f is None:
+            raise NotFound(name)
+        return f
+
+    def _pc(self, drive, progress=None):
+        """{shown name: PcFile}, read once and again after a copy to PC Files. A title shown twice
+        (ZRDA SEND always adds) or not usable as a name gets the record id: "NAME (#5)", "#5"."""
+        from pclink import zdb
+        from pclink.client import NotFound
+        if drive in self.pcfiles and drive not in self.pc_stale:
+            return self.pcfiles[drive]
+        try:
+            files = zdb.pc_files(zdb.parse_box(self._fetch(drive, zdb.PCFILES, progress)))
+        except NotFound:
+            files = []                  # no PC file was ever sent
+        out, seen = {}, set()
+        for f in files:
+            t = self.cp.decode(f.title)
+            if not t.strip() or any(c in t for c in "\\/\0:") or t in (".", ".."):
+                t = "#%d" % f.id
+            elif t.upper() in seen:
+                t = "%s (#%d)" % (t, f.id)
+            seen.add(t.upper())
+            out[t] = f
+        self.pcfiles[drive] = out
+        self.pc_stale.discard(drive)
+        self.pc_added[drive] = set()
+        return out
+
+    def _pc_file(self, drive, name, progress=None):
+        from pclink.client import NotFound
+        f = next((f for n, f in self._pc(drive, progress).items() if n.upper() == name.upper()), None)
+        if f is None:
+            raise NotFound(name)
+        return f
+
+    @staticmethod
+    def _when(parts):
+        if parts is None or None in parts[:3]:
+            return None
+        try:
+            return datetime.datetime(parts[0], parts[1], parts[2], parts[3] or 0, parts[4] or 0)
+        except ValueError:
+            return None
 
     def _step(self, progress, cancel, drive, name, learn=True):
         def step(done, total):
@@ -959,29 +1127,81 @@ class ZaurusFS(RemoteFS):
         return step
 
     def get(self, remote, local, progress, cancel, resume=False):
+        """System files: the file as it is. PC Files: the record's data. Databases: the CSV (the .BOX read
+        first, if it was not yet; its progress is in the doing text)."""
+        from pclink.client import ZaurusError
         from pclink.link import Aborted
-        drive, name = self.split(remote)
+        drive, folder, name = self.split(remote)
+        if not name:
+            raise ZaurusError("%s: a folder" % remote)
+        opened = False
         try:
+            if folder == SYSTEM_FILES:
+                opened = True
+                with open(local, "wb") as f:
+                    n = self._doing("copying %s" % name, self.c.get, name, f, drive,
+                                    self._step(progress, cancel, drive, name))
+                self.sizes[(drive, name.upper())] = n
+                return n
+            if folder == PC_FILES:
+                f = self._pc_file(drive, name, lambda d, t: not cancel.is_set())
+                if f.error:
+                    raise ZaurusError("%s: %s; not copied" % (name, f.error))
+                data = f.data
+            else:
+                data = self._csv(self._box(drive, self._db_file(name), lambda d, t: not cancel.is_set()))
+            opened = True
             with open(local, "wb") as f:
-                n = self._doing("copying %s" % name, self.c.get, name, f, drive,
-                                self._step(progress, cancel, drive, name))
+                f.write(data)
+            progress(len(data), len(data))
+            return len(data)
         except BaseException as e:
-            try:
-                os.remove(local)        # no resume on this link: a part of a file is no use
-            except OSError:
-                pass
+            if opened:
+                try:
+                    os.remove(local)    # no resume on this link: a part of a file is no use
+                except OSError:
+                    pass
             if isinstance(e, Aborted):
                 raise Cancelled() from None
             raise
-        self.sizes[(drive, name.upper())] = n
-        return n
 
     def put(self, local, remote, progress, cancel, resume=False):
+        """System files (and S2:): FILE SEND. PC Files: a new record (ZRDA SEND), refused when an entry of
+        that name is there (it could not be replaced). Databases: read-only."""
+        from pclink import zdb
+        from pclink.client import ZaurusError
         from pclink.link import Aborted
-        drive, name = self.split(remote)
+        d, _, rest = remote.partition(":")
+        top = rest.strip("\\/")
+        if d.upper() == "S1" and "\\" not in top and top.upper() not in {f.upper() for f in ZAURUS_FOLDERS}:
+            raise ZaurusError("%s: copy into %s or %s" % (top or remote, PC_FILES, SYSTEM_FILES))
+        drive, folder, name = self.split(remote)
+        if folder is None or not name:
+            raise ZaurusError("%s: copy into %s or %s" % (remote, PC_FILES, SYSTEM_FILES))
+        if folder == DATABASES:
+            raise ZaurusError("%s: the databases are read-only here" % name)
         with open(local, "rb") as f:
             data = f.read()
-        self.sizes.pop((drive, name.upper()), None)
+        if folder == PC_FILES:
+            title = self.cp.encode(name, "strict")
+            known = {n.upper() for n in self.pcfiles.get(drive, {})} | self.pc_added.get(drive, set())
+            if name.upper() in known:
+                raise ZaurusError("%s: PC Files has an entry of that name; it cannot be replaced or deleted "
+                                  "over the link yet (copy the file under another name)" % name)
+            idx = zdb.pcfiles_idx(title, data, time.strftime("%Y%m%d"), drive)
+            step = self._step(progress, cancel, drive, name, learn=False)
+            try:
+                self._doing("copying %s" % name, self.c.send_idx, idx,
+                            lambda done, total: step(done * len(data) // max(1, total), len(data)))
+            except BaseException as e:
+                self.pc_stale.add(drive)        # what the Zaurus kept is not known: read it again
+                if isinstance(e, Aborted):
+                    raise Cancelled() from None
+                raise
+            self.pc_stale.add(drive)
+            self.pc_added.setdefault(drive, set()).add(name.upper())
+            return len(data)
+        self._forget(drive, name)
         try:
             n = self._doing("copying %s" % name, self.c.put, name, data, drive,
                             self._step(progress, cancel, drive, name, learn=False))

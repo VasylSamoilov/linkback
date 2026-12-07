@@ -10,6 +10,12 @@
     python3 -m pclink -p /dev/ttyUSB0 del NOTES.TXT
     python3 -m pclink -p /dev/ttyUSB0 --drive S2: dir \\; size BIG.DAT
 
+    python3 -m pclink -p /dev/ttyUSB0 pcfiles                 the PC-FILES entries (MAILFILE.BOX read)
+    python3 -m pclink -p /dev/ttyUSB0 pcget HELLO.BIN .
+    python3 -m pclink -p /dev/ttyUSB0 pcput hello.bin HELLO.BIN
+    python3 -m pclink -p /dev/ttyUSB0 db                      the application databases, record counts
+    python3 -m pclink -p /dev/ttyUSB0 dbcsv TEL1.BOX tel1.csv
+
     python3 -m pclink -p /dev/ttyUSB0 quit
 
 On the Zaurus: PC Link mode. It stays on after each call; quit ends it (ZRSYST QUIT).
@@ -20,10 +26,12 @@ import argparse
 import os
 import signal
 import sys
+import time
 
 from llra.codepage import Codepage
 from llra.files import local_name_check
-from .client import Client, ZaurusError, explain
+from . import zdb
+from .client import Client, NotFound, ZaurusError, explain
 from .link import Aborted, Link, LinkError, SerialPort, tracer
 
 
@@ -101,12 +109,71 @@ class Shell:
             self.c.delete(n, self.drive)
             self.p("deleted %s%s" % (self.drive, n))
 
+    # the databases (zdb): PC-FILES (MAILFILE.BOX records) and the application .BOX files
+    def _pcfiles(self):
+        try:
+            data = self.c.fetch(zdb.PCFILES, self.drive, self._progress(zdb.PCFILES))
+        except NotFound:
+            return []
+        finally:
+            print(file=sys.stderr)
+        return zdb.pc_files(zdb.parse_box(data))
+
+    def do_pcfiles(self):
+        files = self._pcfiles()
+        for f in files:
+            self.p("%10d %-10s %s%s" % (f.size, zdb.iso_date(f.date) or "", self.c.cp.decode(f.title),
+                                        " (%s)" % f.error if f.error else ""))
+        self.p("%d PC files" % len(files))
+
+    def do_pcget(self, name, local=None):
+        found = [f for f in self._pcfiles() if self.c.cp.decode(f.title).upper() == name.upper()]
+        if not found:
+            raise ValueError("no PC file titled %s" % name)
+        if found[-1].error:
+            raise ValueError("%s: %s; not copied" % (name, found[-1].error))
+        local = local or local_name_check(name).lower()
+        if os.path.isdir(local):
+            local = os.path.join(local, local_name_check(name).lower())
+        with open(local, "wb") as f:
+            f.write(found[-1].data)         # the newest of that title, as ZRDA SEND always adds
+        self.p("%s -> %s (%d bytes%s)" % (name, local, len(found[-1].data),
+                                          ", %d entries have that title" % len(found) if len(found) > 1 else ""))
+
+    def do_pcput(self, local, name=None):
+        name = name or os.path.basename(local).upper()
+        with open(local, "rb") as f:
+            data = f.read()
+        idx = zdb.pcfiles_idx(self.c.cp.encode(name, "strict"), data, time.strftime("%Y%m%d"), self.drive)
+        self.c.send_idx(idx, self._progress(local))
+        print(file=sys.stderr)
+        self.p("%s -> PC Files %s (%d bytes)" % (local, name, len(data)))
+
+    def do_db(self):
+        names = [n for n in self.c.dir(self.drive) if n.upper() in zdb.APPS]
+        for n in names:
+            data = self.c.fetch(n, self.drive, self._progress(n))
+            print(file=sys.stderr)
+            box = zdb.parse_box(data)
+            self.p("%-14s %-14s %5d records, %d fields" % (zdb.app_name(n), n, len(box.records), len(box.fields)))
+        self.p("%d databases" % len(names))
+
+    def do_dbcsv(self, name, out=None):
+        data = self.c.fetch(name, self.drive, self._progress(name))
+        print(file=sys.stderr)
+        box = zdb.parse_box(data)
+        out = out or (local_name_check(name).lower().rpartition(".")[0] or name.lower()) + ".csv"
+        with open(out, "w", encoding="utf-8", newline="") as f:
+            f.write(zdb.to_csv(box, self.c.cp.decode))
+        self.p("%s%s -> %s (%d records)" % (self.drive, name, out, len(box.records)))
+
     def do_quit(self):
         self.c.close()
         self.p("PC Link mode ended on the Zaurus")
 
     def do_help(self):
         self.p("status | dir [--names-only] | size NAME... | get NAME [LOCAL] | put LOCAL [NAME] | del NAME... | "
+               "pcfiles | pcget NAME [LOCAL] | pcput LOCAL [NAME] | db | dbcsv NAME.BOX [OUT.csv] | "
                "quit (ends PC Link mode on the Zaurus)")
 
     def run(self, words):
@@ -145,7 +212,9 @@ def main(argv=None, port=None, timing=None):
                     help="send the wake sequence first (8N1, RTS/DTR toggles, F0); not needed when the Zaurus "
                          "is in PC Link mode already")
     ap.add_argument("--drive", default="S1:", choices=["S1:", "S2:"], help="S1: the unit, S2: the memory card")
-    ap.add_argument("--codepage", default="cp437", help="character set of the file names (chosen, not detected)")
+    ap.add_argument("--codepage", default="zaurus",
+                    help="character set of the file names and database text (chosen, not detected; zaurus: "
+                         "the Zaurus's own, from Sharp's PC link table)")
     ap.add_argument("--timeout", type=float, default=30, help="seconds to wait for the Zaurus to answer at first")
     ap.add_argument("-v", "--verbose", action="store_true", help="every byte on the line to stderr")
     ap.add_argument("command", nargs=argparse.REMAINDER, help="command and arguments (help for a list)")

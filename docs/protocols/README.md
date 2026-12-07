@@ -15,7 +15,7 @@ These documents describe the wire protocols of several old PC, palmtop and organ
 | [laplink-windows.md](laplink-windows.md) | LapLink for Windows 6.0, 6.0b, 7.5 | Windows "Cable" serial link, service discovery, security header, file transfer service, chat, Windows remote control, 7.5 encryption and TCP/IP |
 | [laplink-windows-compression-60b.md](laplink-windows-compression-60b.md) | LapLink for Windows 6.0, 6.0b | compressed file blocks: RLE, LZS, framings A and B |
 | [totalcmd-portconnect.md](totalcmd-portconnect.md) | Total Commander 6.58 and 11.58 "Port connection" | parallel cable byte layer, frames with an Adler-like sum, text command set (USB cables out of scope) |
-| [zaurus-pclink.md](zaurus-pclink.md) | Sharp Zaurus ZR-5000 / ZR-5800 PC Link | serial line, packets with a 16-bit sum, ENQ/SYN block handshake, streams, stopping a stream, session and password, file commands, status, reply strings |
+| [zaurus-pclink.md](zaurus-pclink.md) | Sharp Zaurus ZR-5000 / ZR-5800 PC Link | serial line, packets with a 16-bit sum, ENQ/SYN block handshake, streams, stopping a stream, session and password, file commands, status, reply strings, the database files (.BOX layout, PC-FILES, one record by ZRDA SEND, the character set) |
 
 ## How to read them
 

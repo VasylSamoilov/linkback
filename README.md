@@ -14,7 +14,8 @@ linkback is written in Python. It is compatible with:
 - **Total Commander's "Port connection"** (direct parallel cable): browse and copy files on a PC that runs
   it, or serve folders to it;
 - the **Sharp Zaurus ZR-5000 / ZR-5800 PC Link** (serial cable): list, copy and delete files on the
-  organizer and see its free memory;
+  organizer and see its free memory; its PC-FILES as files, and its databases (Schedule, To Do, Tel ...) as
+  CSV;
 - serial terminals, modems, BBSes and the palmtop's own Datacomm, with **retroterm**, a terminal program
   with XMODEM, YMODEM, ZMODEM, Kermit, SEAlink and ASCII transfers, a Kermit server, host mode, and ANSI,
   VT52/100/220/320, Heath-19, TeleVideo, Wyse, ADM, Prestel, Minitel and Tektronix 4010 emulations.
@@ -50,7 +51,7 @@ job. Keep backups of the originals, and work on copies.
 | LapLink 6 DOS remote-control host | our own peers; the original host in DOSBox-X |
 | LapLink for Windows 6.0b Cable link, file transfer, chat | our own peers; the original program on Windows 95 in an emulator |
 | Total Commander port connection | our own client and server and a scripted peer on a simulated cable only |
-| Sharp Zaurus PC Link | a simulated Zaurus; a ZR-5800 on a real serial cable (status, listing with and without sizes, get, put, delete, a stopped get, the size probe) |
+| Sharp Zaurus PC Link | a simulated Zaurus; a ZR-5800 on a real serial cable (status, listing with and without sizes, get, put, delete, a stopped get, the size probe); the database files: synthetic files, a ZR-5800's own files read offline, and the PC-FILES record stream as a ZR-5800 accepted it (PC Files and Databases in the windows not yet on the device) |
 | retroterm transfers | our own implementations, lrzsz (sz/rz/sx/rx/sb/rb) and C-Kermit, on pseudo-terminals |
 
 Real serial ports should behave like the emulated ones; the parallel-cable modes most likely need timing
@@ -141,6 +142,11 @@ On the Zaurus: PC Link mode (the serial cable; 9600 baud, 8 data bits, odd parit
     python3 -m pclink -p /dev/ttyUSB0 put memo.txt MEMO.TXT
     python3 -m pclink -p /dev/ttyUSB0 del MEMO.TXT
     python3 -m pclink -p /dev/ttyUSB0 --drive S2: dir \; size BIG.DAT
+    python3 -m pclink -p /dev/ttyUSB0 pcfiles                (the PC-FILES entries)
+    python3 -m pclink -p /dev/ttyUSB0 pcget HELLO.BIN .
+    python3 -m pclink -p /dev/ttyUSB0 pcput hello.bin
+    python3 -m pclink -p /dev/ttyUSB0 db                     (the databases and their records)
+    python3 -m pclink -p /dev/ttyUSB0 dbcsv TEL1.BOX tel1.csv
     python3 -m pclink -p /dev/ttyUSB0 quit                   (ends PC Link mode on the Zaurus)
 
 `python3 -m pclink help` lists the commands; several can be given in one call, separated by `\;`. The
@@ -150,13 +156,22 @@ PC Link mode stays on after each call; only `quit` (and Disconnect in the window
 needed when the Zaurus is in PC Link mode already. The Zaurus lists names only, so `dir` asks for each
 size by starting a copy and stopping it after the first block: a few seconds per larger file
 (`--names-only` skips it). Ctrl-C stops a copy at the next block; a stopped `put` leaves no file on the
-Zaurus. `--codepage` (default `cp437`) reads the names; letters beyond ASCII may show wrong. `-v` writes
+Zaurus. `--codepage` (default `zaurus`, the Zaurus's own character set) reads names and text. `-v` writes
 every byte on the line to stderr.
 
-In the window and the web pages a Zaurus listing has the names at once and an empty size; Read sizes (the
+`pcfiles`, `pcget NAME [LOCAL]` (the newest entry of that title) and `pcput LOCAL [NAME]` (adds an entry
+with `ZRDA SEND`) work on the Zaurus's PC-FILES, read whole from MAILFILE.BOX. `db` lists the application
+databases with their record counts; `dbcsv NAME.BOX [OUT.csv]` writes one as CSV (text decoded, dates in
+ISO form, other values in hex). PC-FILES entries cannot be deleted or replaced yet. The file format is in
+docs/protocols/zaurus-pclink.md, section 11.
+
+In the window and the web pages S1: shows three folders. PC Files: the PC-FILES entries as files (listing
+it reads MAILFILE.BOX; copy both ways, no delete). Databases: one read-only CSV per application; Read sizes
+reads their .BOX files and shows the record counts. System files: the raw files, as `dir` lists them, for
+backups. S2: lists its files raw. A raw listing has the names at once and an empty size; Read sizes (the
 window's Commands menu, the Files page's toolbar) reads them one file at a time, with progress and Cancel.
-The status line says what the link does (`listing S1:`, `reading sizes 37/166 NAME`, `copying NAME 3/12
-KB`), and every PC Link command with its result and time is a request event (the window's Server mode
+The status line says what the link does (`listing S1:`, `reading MAILFILE.BOX 3/12 KB`, `reading sizes
+37/166 NAME`, `copying NAME 3/12 KB`), and every PC Link command with its result and time is a request event (the window's Server mode
 list, the web Events list). The connection's "names only" option has no effect now.
 
 ### The two-pane window (`linkback`)

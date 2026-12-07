@@ -9,6 +9,7 @@ always Unicode; the user chooses the palmtop side (--codepage); nothing is detec
   kit writes them (KEYBEZ ur types Latin i for і), because that is the palmtop's convention.
 - Other maps in fonts/ by their name (map-<name>.json, e.g. from KEYRUS), or a JSON file path
   {"map": {"0x80": "А", ...}}; bytes a map leaves out fall back to cp437.
+- Devices' sets for names and data only (no screen font): fonts/map-device-<name>.json, e.g. zaurus.
 
 decode()/encode() are for names and data (exact round trip). glyphs() is for the screen: control codes
 show as the glyphs the PC font has for them (0x01 = ☺ ...), as DOS's TYPE shows them, except the ones the
@@ -40,11 +41,21 @@ def palmtop_sets():
 
 
 def other_maps():
-    """Maps in fonts/ that are neither the palmtop's (keybez-, rom-): e.g. keyrus-*, by name."""
+    """Maps in fonts/ that are neither the palmtop's (keybez-, rom-) nor a device's: e.g. keyrus-*, by name."""
     if not os.path.isdir(FONT_DIR):
         return {}
     return {f[4:-5]: os.path.join(FONT_DIR, f) for f in sorted(os.listdir(FONT_DIR))
-            if f.startswith("map-") and f.endswith(".json") and not f.startswith(("map-keybez-", "map-rom-"))}
+            if f.startswith("map-") and f.endswith(".json")
+            and not f.startswith(("map-keybez-", "map-rom-", "map-device-"))}
+
+
+def device_maps():
+    """Character sets of devices we show no screen of (fonts/map-device-<name>.json, e.g. zaurus): for
+    names and data only, so not listed with the screen codepages (list_codepages)."""
+    if not os.path.isdir(FONT_DIR):
+        return {}
+    return {f[11:-5]: os.path.join(FONT_DIR, f) for f in sorted(os.listdir(FONT_DIR))
+            if f.startswith("map-device-") and f.endswith(".json")}
 
 
 def list_codepages():
@@ -59,6 +70,7 @@ class Codepage:
         given = name
         self.lx = False                      # the palmtop's own set: fold as its keyboard kit does
         sets, others = palmtop_sets(), other_maps()
+        others.update(device_maps())
         if name.startswith(("keybez-", "rom-")) and "hp200lx-" + name.split("-", 1)[1] in sets:
             name = given = "hp200lx-" + name.split("-", 1)[1]      # older names of the palmtop sets
         if name in sets:

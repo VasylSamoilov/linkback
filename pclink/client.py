@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Vasyl Samoilov
-"""The PC side of a PC Link session (docs/protocols/zaurus-pclink.md, sections 6 to 9): open (optional wake,
-link-up, the lock probe and the password), the file commands (FILE DIR / RECEIVE / SEND / DELETE),
-ZRSYST RECEIVE STATUS, the reply strings and their meanings, and close (ZRSYST QUIT).
+"""The PC side of a PC Link session (docs/protocols/zaurus-pclink.md, sections 6 to 9 and 11): open
+(optional wake, link-up, the lock probe and the password), the file commands (FILE DIR / RECEIVE / SEND /
+DELETE), ZRDA SEND of an IDX stream, ZRSYST RECEIVE STATUS, the reply strings and their meanings, and close
+(ZRSYST QUIT).
 
 Drives are "S1:" (the unit) and "S2:" (the memory card). The Zaurus keeps files flat: no folders.
 """
 import contextlib
+import io
 import time
 
 from .link import LAST, Aborted, LinkError
@@ -408,6 +410,36 @@ class Client:
                 self.delete(name, drive)
             raise
         self._check(name)
+        return size
+
+    def fetch(self, name, drive="S1:", progress=None):
+        """A whole file as bytes (FILE RECEIVE), for the database files."""
+        out = io.BytesIO()
+        self.get(name, out, drive, progress)
+        return out.getvalue()
+
+    def send_idx(self, stream, progress=None):
+        """ZRDA SEND of an IDX stream (records added to the database its F line names, e.g. one PC-FILES
+        record: zdb.pcfiles_idx), then ZRSYST ERROR must say no error. progress(done, size) as for put."""
+        size = len(stream)
+
+        def sent(n):
+            if progress is not None:
+                r = progress(min(n, size), size)
+                if r is False:
+                    res["stop"] = "stopped by the user after %d of %d bytes" % (min(n, size), size)
+                return r
+            return None
+        try:
+            with self._logged(b"ZRDA SEND") as res:
+                self.link.command(b"ZRDA SEND")
+                self.link.send_stream(stream, sent)
+                res["text"] = "sent %d bytes" % size
+        except Aborted:
+            self.link.abort_send()
+            self.last_error()
+            raise
+        self._check("ZRDA SEND")
         return size
 
     def delete(self, name, drive="S1:"):
