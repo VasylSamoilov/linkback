@@ -163,6 +163,9 @@ export async function confirmBox(title, text, ok = "OK", kind = "primary") {
 
 // ---- preferences (the only things this page keeps)
 export { applyTheme };
+// the key that releases the keyboard a remote screen has captured (pref keys.release): keys no remote needs
+export const RELEASE_KEYS = [["ctrl+shift+f12", "Ctrl+Shift+F12"], ["ctrl+shift+f11", "Ctrl+Shift+F11"], ["ctrl+shift+end", "Ctrl+Shift+End"],
+  ["none", "none (a click outside the screen)"]];
 export function pref(key, value) {
   try {
     if (value === undefined) return localStorage.getItem("llcore." + key);

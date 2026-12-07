@@ -156,7 +156,24 @@ table.list tbody tr.dir td.name { font-weight: 600; }
 /* its CSS size is set by the view: whole factors of the picture that fit the box, never below 1x1 (pixel to
    pixel); the box scrolls when even 1x1 does not fit; never scaled down, smoothed or squeezed */
 canvas.screen { image-rendering: crisp-edges; image-rendering: pixelated; flex: none; display: block; background: #000; }
-canvas.screen:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+canvas.screen:focus, canvas.screen:focus-visible { outline: none; }
+/* the keyboard captured: an accent ring on the box and a badge on its top edge (off the picture); else a
+   "Click here to type" tab there */
+.screen-frame { position: relative; display: flex; flex-direction: column; min-width: 0; flex: none; }
+.screen-wrap { cursor: pointer; }
+.screen-wrap.captured { cursor: default; box-shadow: 0 0 0 2px var(--accent); }
+.keycap, .keyhint { position: absolute; top: 0; transform: translateY(-50%); z-index: 2; border-radius: 6px; font-size: 12px; line-height: 1.3; }
+.keycap { right: 12px; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 6px; padding: 2px 3px 2px 8px;
+  background: var(--accent); color: var(--accent-text); box-shadow: 0 2px 8px rgb(0 0 0 / .35); }
+.keycap > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.keycap button.small { min-height: 22px; padding: 0 8px; font-size: 12px; background: var(--accent-text); color: var(--accent); border-color: transparent; font-weight: 600; }
+.keycap[hidden], .keyhint[hidden] { display: none; }
+button.keyhint { left: 50%; transform: translate(-50%, -50%); min-height: 0; padding: 3px 12px; background: var(--panel); color: var(--text);
+  border: 1px dashed var(--accent); box-shadow: 0 2px 8px rgb(0 0 0 / .35); }
+.statusline.keystate { white-space: nowrap; }
+.statusline.keystate.on { color: var(--accent); font-weight: 600; }
+.statusrow { flex-wrap: nowrap; align-items: flex-start; }
+.statusrow > .statusline:first-child { flex: 0 1 auto; min-width: 0; }
 .keybar { display: flex; flex-wrap: wrap; gap: 4px; }
 .keybar button { min-height: 30px; padding: 0 8px; font-size: 12px; font-family: var(--mono); }
 .statusline { font-family: var(--mono); font-size: 12px; color: var(--muted); min-height: 1.4em; overflow-wrap: anywhere; }

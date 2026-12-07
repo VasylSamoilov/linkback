@@ -4,7 +4,7 @@
 // (look, notifications, the tokens).
 import {
   act, api, applyTheme, ask, bytes, choose, clear, confirmBox, duration, fail, FLOWS, go, h, human, laplinkTask, lineStrip, live, on, page, pref,
-  select, state, taskLabel, toast, when,
+  RELEASE_KEYS, select, state, taskLabel, toast, when,
 } from "./app.js";
 
 const KINDS = [
@@ -449,11 +449,14 @@ page("settings", {
       if (e.target.checked && "Notification" in window && Notification.permission !== "granted") await Notification.requestPermission();
       pref("notify", e.target.checked ? "on" : "off");
     } });
+    const release = select(RELEASE_KEYS, pref("keys.release") || "ctrl+shift+f12", { id: "s-release", onchange: e => pref("keys.release", e.target.value) });
     const c = state.core || {};
     clear(el, h("div", { class: "cols" }, h("div", { class: "main" },
       h("div", { class: "card" }, h("h2", {}, "View"), h("div", { class: "form" },
         h("label", { for: "s-theme" }, "Theme"), theme,
-        h("label", { for: "s-notify" }, "Desktop notifications"), notify, h("div", { class: "hint" }, "when this tab is in the background: transfers done, line dropped, RING"))),
+        h("label", { for: "s-notify" }, "Desktop notifications"), notify, h("div", { class: "hint" }, "when this tab is in the background: transfers done, line dropped, RING"),
+        h("label", { for: "s-release" }, "Release the keyboard"), release,
+        h("div", { class: "hint" }, "a terminal or remote screen takes every key (Esc too) while it has them; this key or a click outside gives them back"))),
       h("div", { class: "card" }, h("h2", {}, "Access (tokens)"), tokens)),
     h("div", { class: "side" }, h("div", { class: "card" }, h("h2", {}, "Core"), h("dl", { class: "facts" },
       h("dt", {}, "State"), h("dd", { class: "mono" }, c.state_dir || ""), h("dt", {}, "Downloads"), h("dd", { class: "mono" }, c.download_dir || ""),

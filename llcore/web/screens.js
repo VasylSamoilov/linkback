@@ -8,7 +8,7 @@
 import {
   act, api, ask, bytes, clear, confirmBox, dialog, fail, fileUrl, flowLeds, flowState, FLOWS, go, h, human, laplinkTask,
   ledClass, lineStrip, live, on, page,
-  pref, select, state, taskLabel, terminalTask, toast, upload, duration,
+  pref, RELEASE_KEYS, select, state, taskLabel, terminalTask, toast, upload, duration,
 } from "./app.js";
 import { cellHeight, fitScale, geometry, lcdWindow, PC_LOOKS, render, unpack } from "./raster.js";
 
@@ -54,6 +54,28 @@ async function font(look, cp, hgt, mode) {
   return p;
 }
 
+// ---- the key that releases a captured keyboard (Settings, RELEASE_KEYS); Esc stays the remote's
+const releasePref = () => pref("keys.release") || "ctrl+shift+f12";
+function releaseKey(e) {
+  const k = releasePref();
+  if (k === "none") return false;
+  const parts = k.split("+"), key = parts.pop();
+  return e.key.toLowerCase() === key && e.ctrlKey === parts.includes("ctrl") && e.shiftKey === parts.includes("shift")
+    && e.altKey === parts.includes("alt") && !e.metaKey;
+}
+function releaseLabel() { const k = releasePref(); return k === "none" ? "" : (RELEASE_KEYS.find(x => x[0] === k) || [k, k])[1]; }
+// the shown page's screen takes the keys again (a page opened, a session chosen, a dialog, menu or editor closed),
+// unless a dialog is open or a field of the page has the focus
+function focusScreen() {
+  const v = state.page === "terminal" ? T.view : state.page === "remote" ? RC.view : null;
+  setTimeout(() => {
+    if (!v || !v.model || !v.c.offsetParent || document.querySelector("dialog[open]")) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && a !== v.c && a.matches("input:not([type=checkbox]), textarea, form.lineedit *")) return;
+    v.capture();
+  }, 0);
+}
+
 // ---- the canvas view: the picture at scale 1 (raster.js, as dosscreen draws it), shown at integer factors per
 // axis (no smoothing): the LCD with square pixels, the VGA look 4:3 as vga.py makes it
 export class ScreenView {
@@ -66,16 +88,45 @@ export class ScreenView {
     for (const ev of ["resize", "orientationchange"]) window.addEventListener(ev, () => this.fit());
     canvas.tabIndex = 0;
     if (onkey) {
-      canvas.addEventListener("keydown", e => onkey(e));
+      canvas.addEventListener("keydown", e => {
+        if (releaseKey(e)) { e.preventDefault(); this.release(); return; }
+        onkey(e);
+      });
       canvas.addEventListener("paste", e => { e.preventDefault(); onkey({ paste: e.clipboardData.getData("text") }); });
     }
     canvas.addEventListener("mousedown", () => canvas.focus());
+    // the keyboard captured or not, said on the box (a badge with Release, or "Click here to type") and in
+    // the status line; a click anywhere in the box captures it
+    this.target = () => "";
+    this.box = h("div", { class: "screen-wrap", onclick: () => this.capture() }, canvas);
+    this.badgeText = h("span", {});
+    this.badge = h("div", { class: "keycap", role: "status", hidden: true }, h("span", { "aria-hidden": "true" }, "⌨"), this.badgeText,
+      h("button", { type: "button", class: "small", onclick: e => { e.stopPropagation(); this.release(); } }, "Release"));
+    this.banner = h("button", { type: "button", class: "keyhint", tabindex: -1, onclick: () => this.capture() }, "Click here to type");
+    this.frame = h("div", { class: "screen-frame" }, this.box, this.badge, this.banner);
+    this.keyState = h("span", { class: "statusline keystate" });
+    canvas.addEventListener("focus", () => this.mark(true));
+    canvas.addEventListener("blur", () => this.mark(false));        // activeElement may still be the canvas here
+    // a press on something that takes no focus leaves the canvas without a blur in Firefox: look again after it
+    document.addEventListener("pointerdown", () => setTimeout(() => this.mark(), 0), true);
+    this.mark();
+  }
+  capture() { this.c.focus({ preventScroll: true }); this.mark(); }
+  release() { this.c.blur(); this.mark(); }
+  mark(on = document.activeElement === this.c) {
+    const to = this.target() || "the line", rk = releaseLabel();
+    this.box.classList.toggle("captured", on);
+    this.badge.hidden = !on; this.banner.hidden = on || !this.model;
+    this.badgeText.textContent = `Keyboard captured — keys go to ${to}` + (rk ? ` · ${rk} or a click outside releases` : " · a click outside releases");
+    this.keyState.textContent = on ? `keys → ${to}` : this.model ? "click the screen to type" : "";
+    this.keyState.classList.toggle("on", on);
   }
   bind(m) {
     if (this.model) this.model.views.delete(this);
     this.model = m;
     if (m) m.views.add(this);
     this.dirty(true);
+    this.mark();
   }
   set(look, cp, lcdMode) {
     if (look !== this.look || (lcdMode || "80x25") !== this.lcdMode) this.origin = [0, 0];    // a new LCD window, as dosscreen's
@@ -174,7 +225,7 @@ function keyHandler(getTask, ll6) {
 }
 function keyBar(getTask, keys) {
   return h("div", { class: "keybar", "aria-label": "Keys the browser keeps" }, keys.map(([text, k]) => h("button", { type: "button", tabindex: -1,
-    onclick: () => { const t = getTask(); if (t) sendKeys(t.id, typeof k === "string" ? { keys: [k] } : k); } }, text)));
+    onclick: () => { const t = getTask(); if (t) sendKeys(t.id, typeof k === "string" ? { keys: [k] } : k); focusScreen(); } }, text)));
 }
 const FKEYS = Array.from({ length: 12 }, (_, i) => ["F" + (i + 1), "f" + (i + 1)]);
 
@@ -195,16 +246,19 @@ page("remote", {
         if (t) act(t.id, "look", { look: e.target.value }).catch(fail);
         renderRemote();
       } });
+      RC.view.target = () => { const t = rcTask(); return t ? t.peer || taskLabel(t) : ""; };
+      RC.look.addEventListener("change", focusScreen);
       RC.body = h("div", { class: "cols" }, h("div", { class: "main" },
         h("div", { class: "row muted" }, "Look", RC.look),
-        h("div", { class: "screen-wrap" }, RC.canvas),
+        RC.view.frame,
         keyBar(rcTask, [["Ctrl+Alt+Del", "ctrl-alt-del"], ["Ctrl+Break", "ctrl-break"], ["Ctrl+Esc", "ctrl-esc"], ["Alt+Tab", "alt-tab"],
           ["Alt", "alt"], ["Esc", "esc"], ...FKEYS, ["PrtSc", "prtsc"]]),
-        h("div", { class: "row" }, RC.status, h("div", { class: "grow" }),
-          h("button", { type: "button", class: "small", onclick: () => { const t = rcTask(); if (t) act(t.id, "repaint").catch(fail); } }, "Repaint"))));
+        h("div", { class: "row" }, RC.status, h("div", { class: "grow" }), RC.view.keyState,
+          h("button", { type: "button", class: "small", onclick: () => { const t = rcTask(); if (t) act(t.id, "repaint").catch(fail); focusScreen(); } }, "Repaint"))));
       clear(el, RC.empty, RC.body);
     }
     renderRemote();
+    focusScreen();
   },
 });
 function renderRemote() {
@@ -223,11 +277,12 @@ function renderRemote() {
   if (RC.view.model !== m) RC.view.bind(m);
   if (PC_LOOKS.includes(t.params.look)) RC.look.value = t.params.look;       // the session's, else the last pick
   RC.view.set(RC.look.value || "vga", t.params.codepage);
+  RC.view.mark();
   clear(RC.status, `${t.peer || taskLabel(t)} · mode ${(m.mode ?? 3).toString(16).toUpperCase().padStart(2, "0")}h · ${m.cols}×${m.rows}${m.graphics ? " graphics" : ""}`,
     lineStrip(t));
 }
 on("task", () => { if (state.page === "remote") renderRemote(); });
-on("current", () => { if (state.page === "remote") renderRemote(); });
+on("current", () => { if (state.page === "remote") { renderRemote(); focusScreen(); } });
 on("snapshot", () => { if (state.page === "remote") renderRemote(); });
 
 // ---- Terminal (retroterm)
@@ -394,6 +449,7 @@ function openLineEditor(t) {
   noteLineEditor(t);
   E.form.hidden = false; T.editBtn.hidden = true;
   E.speed.firstChild.focus();
+  T.view.mark();
 }
 function noteLineEditor(t) {
   const E = T.edit;
@@ -404,7 +460,9 @@ function noteLineEditor(t) {
   E.apply.textContent = live ? "Apply" : "Keep for Connect";
 }
 function closeLineEditor() {
+  if (T.edit.form.contains(document.activeElement)) document.activeElement.blur();
   T.edit.task = null; T.edit.form.hidden = true; T.editBtn.hidden = false;
+  focusScreen();
 }
 async function applyLine() {
   const E = T.edit, t = terminalTask();
@@ -433,7 +491,7 @@ function moreMenu(items) {
     else { document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", esc, true); }
   };
   const away = e => { if (!wrap.contains(e.target)) toggle(false); };
-  const esc = e => { if (e.key === "Escape") { e.preventDefault(); toggle(false); btn.focus(); } };
+  const esc = e => { if (e.key === "Escape") { e.preventDefault(); toggle(false); btn.focus(); focusScreen(); } };
   clear(menu, items.map(([text, fn]) => h("button", { type: "button", role: "menuitem", onclick: () => { toggle(false); fn(); } }, text)));
   const wrap = h("div", { class: "menu-wrap" }, btn, menu);
   return wrap;
@@ -443,14 +501,17 @@ page("terminal", {
   async show(el) {
     if (!T.el) buildTerminal(el);
     renderTerminal();
+    focusScreen();
   },
 });
 function buildTerminal(el) {
   T.el = el;
   const tt = () => terminalTask();
-  const run = fn => () => { const t = tt(); if (t) Promise.resolve().then(() => fn(t)).catch(fail); };
+  // a command; then the screen takes the keys again (not while the line editor is open)
+  const run = fn => () => { const t = tt(); if (t) Promise.resolve().then(() => fn(t)).catch(fail).finally(focusScreen); };
   T.canvas = h("canvas", { class: "screen", "aria-label": "Terminal screen: click it, then type" });
   T.view = new ScreenView(T.canvas, keyHandler(tt, false));
+  T.view.target = () => { const t = tt(); return t ? t.params.target || "" : ""; };
   T.canvas.addEventListener("wheel", e => {
     const t = tt(); if (!t) return;
     e.preventDefault();
@@ -465,6 +526,7 @@ function buildTerminal(el) {
       if (t) act(t.id, "look", { look: e.target.value }).catch(fail);
       renderTerminal();
     } });
+  for (const s of [T.emu, T.cp, T.look]) s.addEventListener("change", focusScreen);
   api("GET", "/api/codepages").then(r => clear(T.cp, Object.values(r.groups).flat().map(c => h("option", { value: c }, c)))).then(renderTerminal).catch(() => {});
   T.xfer = h("section", { class: "card xfer", "aria-label": "Transfer" });
   T.line = h("dl", { class: "facts mono" });
@@ -472,7 +534,7 @@ function buildTerminal(el) {
   T.leds = h("div", { class: "leds" });
   T.checks = {};
   const chk = (key, label, action, arg) => {
-    const c = h("input", { type: "checkbox", onchange: e => act(tt().id, action, arg ? arg(e.target.checked) : { on: e.target.checked }).catch(fail) });
+    const c = h("input", { type: "checkbox", onchange: e => { act(tt().id, action, arg ? arg(e.target.checked) : { on: e.target.checked }).catch(fail); focusScreen(); } });
     T.checks[key] = c;
     return h("label", { class: "check" }, c, label);
   };
@@ -495,7 +557,7 @@ function buildTerminal(el) {
   T.body = h("div", { class: "cols" },
     h("div", { class: "main" },
       h("div", { class: "row muted" }, "Emulation", T.emu, "Codepage", T.cp, "Look", T.look, h("div", { class: "grow" }), T.live),
-      h("div", { class: "screen-wrap" }, T.canvas), T.status,
+      T.view.frame, h("div", { class: "row statusrow" }, T.status, h("div", { class: "grow" }), T.view.keyState),
       keyBar(tt, [...FKEYS, ["Ctrl+C", { text: "\x03" }], ["Ctrl+X", { text: "\x18" }], ["Ctrl+Z", { text: "\x1a" }], ["Esc", "esc"], ["Shift+Tab", "backtab"]]),
       T.xfer),
     h("aside", { class: "side", "aria-label": "Line" },
@@ -545,6 +607,7 @@ function renderTerminal() {
   if (T.edit.task !== null && T.edit.task !== t.id) closeLineEditor();
   else if (T.edit.task !== null) noteLineEditor(t);
   T.breakBtn.disabled = !connected(t);
+  T.view.mark();
   renderLeds(t);
   renderXfer(t);
 }
@@ -599,7 +662,7 @@ function renderXfer(t) {
   }
 }
 on("task", t => { if (state.page === "terminal" && t.kind === "terminal") renderTerminal(); });
-on("current", () => { if (state.page === "terminal") renderTerminal(); });
+on("current", () => { if (state.page === "terminal") { renderTerminal(); focusScreen(); } });
 on("snapshot", () => {
   for (const ev of state.events) if (ev.kind === "transfer-end" && ev.results) T.results.push(ev);
   if (state.page === "terminal") renderTerminal();
