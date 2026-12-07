@@ -153,6 +153,12 @@ size by starting a copy and stopping it after the first block: a few seconds per
 Zaurus. `--codepage` (default `cp437`) reads the names; letters beyond ASCII may show wrong. `-v` writes
 every byte on the line to stderr.
 
+In the window and the web pages a Zaurus listing has the names at once and an empty size; Read sizes (the
+window's Commands menu, the Files page's toolbar) reads them one file at a time, with progress and Cancel.
+The status line says what the link does (`listing S1:`, `reading sizes 37/166 NAME`, `copying NAME 3/12
+KB`), and every PC Link command with its result and time is a request event (the window's Server mode
+list, the web Events list). The connection's "names only" option has no effect now.
+
 ### The two-pane window (`linkback`)
 
     python3 -m linkback

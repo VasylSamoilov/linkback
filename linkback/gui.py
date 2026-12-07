@@ -34,7 +34,7 @@ ACCENT = "#2f6fdb"
 
 
 def fmt_size(n):
-    return "{:,}".format(n)
+    return "" if n is None else "{:,}".format(n)       # None: not known (a Zaurus listing)
 
 
 def fmt_time(dt):
@@ -303,7 +303,8 @@ class Pane(ttk.Frame):
                 self.table.dirs.add(iid)
             ts = it.mtime.timestamp() if it.mtime else 0
             rows.append((iid, (it.name, "<DIR>" if it.is_dir else fmt_size(it.size), fmt_time(it.mtime),
-                               it.attr_text), (it.name, -1 if it.is_dir else it.size, ts, it.attr_text)))
+                               it.attr_text), (it.name, -1 if it.is_dir or it.size is None else it.size, ts,
+                                               it.attr_text)))
         self.table.fill(rows)
         t = self.table.tree
         for iid in self.table.dirs:
@@ -328,10 +329,10 @@ class Pane(ttk.Frame):
             return
         its = list(self.items.values())
         nd = sum(1 for i in its if i.is_dir)
-        text = "%d folders, %d files, %s" % (nd, len(its) - nd, human(sum(i.size for i in its if not i.is_dir)))
+        text = "%d folders, %d files, %s" % (nd, len(its) - nd, human(sum(i.size or 0 for i in its if not i.is_dir)))
         sel = self.selected()
         if sel:
-            text += "   ·   %d selected (%s)" % (len(sel), human(sum(i.size for _, i in sel if not i.is_dir)))
+            text += "   ·   %d selected (%s)" % (len(sel), human(sum(i.size or 0 for _, i in sel if not i.is_dir)))
         self.info.configure(text=text)
         # the remote side's free space is in its drive picker
         self.free_lab.configure(text="%s free" % human(self.free) if self.free is not None and self.local else "")
@@ -559,6 +560,7 @@ class App:
                          None,
                          ("Select all", lambda: self.active.select_all(), files, "Ctrl+A"),
                          ("Mark / unmark", lambda: self.active.toggle_mark(), files, "Ins, Space"), None,
+                         ("Read sizes", self.read_sizes, lambda: caps("sizes")() and self.right.path is not None),
                          ("Print a file on the palmtop…", self.print_file, caps("print")),
                          ("Server mode…", self.server_window, None),
                          ("Chat…", self.chat_window, caps("chat"), "Ctrl+H"),
@@ -767,7 +769,11 @@ class App:
         if self.msg_until and time.monotonic() > self.msg_until:
             self.message("")
         snap = w.snapshot() if w is not None and w.current is not None else None
-        if snap and (not self.st_msg.cget("text") or self.auto_msg):
+        doing = tasks.activity(fs, w.current) if w is not None and w.state == "busy" else ""
+        if doing and hasattr(fs, "doing") and (not self.st_msg.cget("text") or self.auto_msg):
+            self.st_msg.configure(text=doing, foreground="")        # the Zaurus: what the link does
+            self.auto_msg, self.msg_until = True, 0
+        elif snap and (not self.st_msg.cget("text") or self.auto_msg):
             verb = {"Moving": "moving", "Printing": "printing"}.get(snap["title"].split(" ")[0], "copying")
             self.st_msg.configure(text="%s %s (%d of %d)" % (verb, snap["file"], snap["file_no"], snap["files"]),
                                   foreground="")
@@ -854,6 +860,11 @@ class App:
         tbar.configure(value=1000 * s["done"] / tot if tot else (1000 if not running else 0))
         ttxt.configure(text="%d%%   file %d of %d   %s of %s" % (100 * s["done"] // tot if tot else 100, s["file_no"],
                                                                   s["files"], human(s["done"]), human(tot)))
+        if t.title == tasks.SIZES:          # Read sizes: files, no bytes
+            n = s["file_no"] if running else sum(1 for st in t.steps if st.state == "done")
+            ftxt.configure(text=s["file"] if running else "")
+            tbar.configure(value=1000 * n / s["files"] if s["files"] else 0)
+            ttxt.configure(text="sizes %d/%d" % (n, s["files"]))
         bits = []
         if s["speed"] is not None and running:
             bits.append("%s/s" % human(int(s["speed"])))
@@ -866,13 +877,13 @@ class App:
         self.q_speed.configure(text="   ·   ".join(bits))
         rows = []
         for n, st in enumerate(t.steps):
-            if st.kind not in ("get", "put", "print") and st.state != "failed":
+            if st.kind not in tasks.FILE_KINDS and st.state != "failed":
                 continue
             status = {"waiting": "waiting", "running": "%d%%" % (100 * st.done // st.size if st.size else 0),
                       "done": "done", "skipped": "skipped (exists)", "cancelled": "cancelled"}.get(st.state, "")
             if st.state == "failed":
                 status = "failed: %s" % st.error
-            to = st.dst if st.kind != "print" else "LPT%d" % (int(st.dst) + 1)
+            to = "LPT%d" % (int(st.dst) + 1) if st.kind == "print" else st.src if st.kind == "size" else st.dst
             rows.append(("s%d" % n, (st.name, to, fmt_size(st.size), status), (n, to, st.size, status)))
         sig = (t.id, tuple(r[1] for r in rows))
         if sig != self.shown_transfer:
@@ -913,6 +924,17 @@ class App:
         self.worker.queue_transfer(t)
         self.show_queue()
 
+    def read_sizes(self):
+        """The Zaurus: the sizes of the listed files, one request each, as a transfer (Cancel stops it
+        between files); the pane is listed again at the end."""
+        p = self.right
+        names = [it.name for it in p.items.values() if not it.is_dir and it.size is None]
+        if not names:
+            self.message("all sizes are known")
+            return
+        self.start_transfer(tasks.SIZES, [tasks.Step("size", self.fs.join(p.path, n), None, 0, n) for n in names],
+                            refresh=(p,))
+
     # ---- commands
     def copy(self, src=None, move=False):
         src = src or self.active
@@ -932,7 +954,7 @@ class App:
         nd = sum(1 for _, i in items if i.is_dir)
         what = ", ".join(x for x in ("%d file%s" % (len(items) - nd, "s" * (len(items) - nd != 1)) if len(items) > nd
                                      else "", "%d folder%s" % (nd, "s" * (nd != 1)) if nd else "") if x)
-        size = sum(i.size for _, i in items if not i.is_dir)
+        size = sum(i.size or 0 for _, i in items if not i.is_dir)
         verb = "Move" if move else "Copy"
         f = Form(self.root, verb, ok=verb, intro="%s %s%s from %s to %s." % (
             verb, ("“%s”" % names[0]) if len(names) == 1 else what, " (%s)" % human(size) if size else "",

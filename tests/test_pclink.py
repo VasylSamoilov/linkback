@@ -20,6 +20,7 @@ from pclink.client import (Client, Locked, NotFound, Status, ZaurusError, explai
                            parse_header, text)
 from pclink.link import (ACK, CAN, ENQ, LAST, NAK, SYN, WAKE, Aborted, Link, LinkError, Timing, blocks,
                          control_packet, data_packet, sum16)
+from tests.test_core import CoreCase, until
 
 SCRATCH = os.path.join(tempfile.gettempdir(), "linkback-tests", "pclink")
 FAST = dict(enq=0.15, linkup=3.0, ack=0.5, recv=1.0, short=0.5, error=1.0, quiet=0.5, abort_cap=10.0,
@@ -655,15 +656,17 @@ class Adapter(unittest.TestCase):
                          [("S1", "S1:\\", 0x1A96DB - 0x020053), ("S2", "S2:\\", 0x1A96DB - 0x020053)])
         self.assertEqual(fs.parent("S1:\\MEMO.TXT"), "S1:\\")
         self.assertIsNone(fs.parent("S1:\\"))
-        items = call(w, lambda fs: fs.listdir("S1:\\"))
-        self.assertEqual({i.name: i.size for i in items}, {k: len(v) for k, v in FILES.items()})
         n = len(self.sim.commands)
-        call(w, lambda fs: fs.listdir("S1:\\"))
-        self.assertEqual(self.sim.commands[n:], ["FILE DIR 0200 S1:"])     # sizes known now
+        items = call(w, lambda fs: fs.listdir("S1:\\"))
+        self.assertEqual({i.name: i.size for i in items}, {k: None for k in FILES})     # names only
+        self.assertEqual(self.sim.commands[n:], ["FILE DIR 0200 S1:"])                   # no size probe
         big = next(i for i in items if i.name == "BIG.DAT")
         steps = call(w, lambda fs: tasks.plan_get(fs, [("S1:\\BIG.DAT", big)], self.local))
+        self.assertEqual(steps[0].size, 0)
         t = run_transfer(w, steps)
         self.assertEqual(t.state, "done", [s.error for s in t.steps])
+        self.assertEqual((steps[0].size, t.total), (3072, 3072))           # learned from the first block
+        self.assertEqual({i.name: i.size for i in call(w, lambda fs: fs.listdir("S1:\\"))}["BIG.DAT"], 3072)
         with open(os.path.join(self.local, "big.dat"), "rb") as f:
             self.assertEqual(f.read(), FILES["BIG.DAT"])
         src = os.path.join(self.local, "Нотатки.txt")
@@ -698,7 +701,7 @@ class Adapter(unittest.TestCase):
         from tests.test_linkback_gui import call, run_transfer
         fs, w = self.open(names_only=True)
         items = call(w, lambda fs: fs.listdir("S1:\\"))
-        self.assertEqual({i.size for i in items}, {0})
+        self.assertEqual({i.size for i in items}, {None})
         self.assertFalse(any(c.startswith("FILE RECEIVE 0200 S1:MEMO") for c in self.sim.commands))
         steps = call(w, lambda fs: tasks.plan_get(fs, [("S1:\\BIG.DAT", Item("BIG.DAT", 3072))], self.local))
         t = tasks.Transfer("copy", steps)
@@ -718,6 +721,119 @@ class Adapter(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.local, "big.dat")))
         fs.c.get = fs_get
         self.assertEqual(len(call(w, lambda fs: fs.listdir("S1:\\"))), len(FILES))
+
+    def test_read_sizes(self):
+        """Read sizes: a transfer of size steps with its progress text; a cancel stops it between files."""
+        from linkback import tasks
+        from tests.test_linkback_gui import call, wait
+        fs, w = self.open()
+        items = call(w, lambda fs: fs.listdir("S1:\\"))
+        read, seen = fs.read_size, []
+
+        def size_steps():
+            return [tasks.Step("size", "S1:\\" + i.name, None, 0, i.name) for i in items]
+        t = tasks.Transfer(tasks.SIZES, size_steps())
+
+        def probe(path):
+            seen.append(tasks.activity(fs, t))
+            return read(path)
+        fs.read_size = probe
+        w.queue_transfer(t)
+        wait(w, lambda: t.state in ("done", "failed", "cancelled"), 30)
+        self.assertEqual(t.state, "done", [s.error for s in t.steps])
+        self.assertEqual(seen, ["reading sizes %d/%d %s" % (k + 1, len(items), i.name) for k, i in enumerate(items)])
+        self.assertEqual({s.name: s.size for s in t.steps}, {k: len(v) for k, v in FILES.items()})
+        self.assertEqual(t.snapshot()["file_no"], len(items))
+        n = len(self.sim.commands)
+        self.assertEqual({i.name: i.size for i in call(w, lambda fs: fs.listdir("S1:\\"))},
+                         {k: len(v) for k, v in FILES.items()})
+        self.assertEqual(self.sim.commands[n:], ["FILE DIR 0200 S1:"])
+        # cancelled during the first file: that probe ends cleanly, the others are not asked
+        fs.sizes.clear()
+        t = tasks.Transfer(tasks.SIZES, size_steps())
+
+        def probe_cancel(path):
+            t.cancel.set()
+            return read(path)
+        fs.read_size = probe_cancel
+        n = len(self.sim.commands)
+        w.queue_transfer(t)
+        wait(w, lambda: t.state in ("done", "failed", "cancelled"), 30)
+        self.assertEqual(t.state, "cancelled")
+        self.assertEqual([s.state for s in t.steps], ["done"] + ["cancelled"] * (len(items) - 1))
+        self.assertEqual(self.sim.commands[n:n + 1], ["FILE RECEIVE 0200 S1:" + items[0].name])
+        self.assertFalse(any(c.startswith("FILE RECEIVE") for c in self.sim.commands[n + 1:]))
+        self.assertEqual(list(fs.sizes), [("S1:", items[0].name)])
+        self.assertEqual(call(w, lambda fs: fs.free("S1:\\")), 0x1A96DB - 0x020053)     # the link is fine
+        self.assertEqual(w.state, "idle")
+        self.assertEqual(tasks.activity(fs, t), "")
+
+    def test_command_log(self):
+        """Every command and its result as a "request" event; the password is not in it."""
+        from tests.test_linkback_gui import call
+        fs, w = self.open()
+        call(w, lambda fs: fs.listdir("S1:\\"))
+        call(w, lambda fs: fs.read_size("S1:\\BIG.DAT"))
+        with self.assertRaises(FileNotFoundError):
+            call(w, lambda fs: fs.read_size("S1:\\NOPE.TXT"))
+        call(w, lambda fs: fs.delete("S1:\\MEMO.TXT"))
+        evs = [e for e in fs.events if e["kind"] == "request"]
+        self.assertTrue(all(e["status"].endswith(" s") for e in evs), evs)
+        log = [(e["op"], e["path"], e["status"].rsplit(", ", 1)[0]) for e in evs]
+        self.assertEqual(log[:4], [("FILE RECEIVE 0200", "S1:SYSTEM.INF", "no file (the lock probe)"),
+                                   ("ZRSYST ERROR", "", "NG XPROT A6 (the Zaurus is locked (password needed))"),
+                                   ("ZRSYST SEND PASSWORD ***", "", "OK"),
+                                   ("FILE DIR 0200", "S1:", "%d names" % len(FILES))])
+        self.assertIn(("FILE RECEIVE 0200", "S1:BIG.DAT", "3072 bytes, stopped after the first block"), log)
+        self.assertIn(("FILE RECEIVE 0200", "S1:NOPE.TXT", "NOPE.TXT: not found"), log)
+        self.assertEqual(log[-1], ("FILE DELETE 0200", "S1:MEMO.TXT", "OK"))
+        self.assertNotIn("SECRET", repr(list(fs.events)))
+
+
+class CoreZaurus(CoreCase):
+    """The Zaurus as an llcore task: names first, the sizes action as a transfer, the busy text, the
+    command events."""
+
+    def setUp(self):
+        from linkback import remote
+        super().setUp()
+        port, self.sim = pair(self, files=dict(FILES))
+        saved, timing = remote.open_pclink_port, remote.ZaurusFS.timing
+        remote.open_pclink_port = lambda spec: port
+        remote.ZaurusFS.timing = Timing(**FAST)
+        self.addCleanup(setattr, remote, "open_pclink_port", saved)
+        self.addCleanup(setattr, remote.ZaurusFS, "timing", timing)
+
+    def test_sizes(self):
+        tid = self.c.post("/api/tasks", {"type": "laplink", "kind": "zaurus", "port": "test", "timeout": 3}
+                          )["task"]["id"]
+        t = self.wait_state(tid, ("connected", "failed"), 30)
+        self.assertEqual(t["state"], "connected", t["text"])
+        self.assertIn("sizes", t["caps"])
+        r = self.act(tid, "list", path="S1:\\")
+        self.assertEqual({i["name"]: i["size"] for i in r["items"]}, {k: None for k in FILES})
+        self.assertFalse(any(c.startswith("FILE RECEIVE") and "SYSTEM.INF" not in c for c in self.sim.commands))
+        busy = []
+        orig = self.core.tasks[tid].fs.read_size
+
+        def probe(path):
+            busy.append(None)
+            until(lambda: self.task(tid)["text"].endswith(" " + path[4:]), 10, "the busy text")
+            busy[-1] = self.task(tid)["text"]
+            return orig(path)
+        self.core.tasks[tid].fs.read_size = probe
+        x = self.act(tid, "sizes", paths=["S1:\\MEMO.TXT", "S1:\\BIG.DAT"])
+        end = until(lambda: [e for e in self.events(tid, "transfer-end") if e["transfer"] == x["transfer"]], 30,
+                    "the end of the sizes")[0]
+        self.assertEqual((end["title"], end["state"], end["ok"], end["files"]), ("Sizes", "done", 2, 2))
+        self.assertEqual(busy, ["reading sizes 1/2 MEMO.TXT", "reading sizes 2/2 BIG.DAT"])
+        sizes = {i["name"]: i["size"] for i in self.act(tid, "list", path="S1:\\")["items"]}
+        self.assertEqual((sizes["MEMO.TXT"], sizes["BIG.DAT"], sizes["MID.DAT"]), (15, 3072, None))
+        until(lambda: self.task(tid)["text"] == "connected to Zaurus", 10, "the connected text again")
+        reqs = [(e["op"], e["path"]) for e in self.events(tid, "request")]
+        self.assertIn(("FILE DIR 0200", "S1:"), reqs)
+        self.assertIn(("FILE RECEIVE 0200", "S1:BIG.DAT"), reqs)
+        self.assertEqual(self.core.xferlog.records(), [])          # sizes are no copies
 
 
 if __name__ == "__main__":

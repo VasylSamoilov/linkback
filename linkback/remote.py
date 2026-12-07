@@ -54,7 +54,8 @@ def codepages(kind):
 
 class Params:
     """What the Connect dialog chose. serve: [(letter, folder)], printers: [(lpt index, target)]. wake and
-    names_only: the Zaurus (the wake sequence first; listings without the sizes, which cost a request each)."""
+    names_only: the Zaurus (the wake sequence first; names_only has no effect now: listings never read
+    sizes, Read sizes does)."""
     FIELDS = dict(kind="llra", port="", speed="115200", codepage="cp437", password="", user="", name="LINUX",
                   compress=True, timeout=60.0, serve=(), printers=(), read_only=False, role="client",
                   short=False, resume=False, wake=False, names_only=False)
@@ -74,7 +75,7 @@ class Params:
 
 
 class Item:
-    """One directory entry. mtime: a datetime or None."""
+    """One directory entry. size: None when not known (a Zaurus listing); mtime: a datetime or None."""
     __slots__ = ("name", "size", "mtime", "attr")
 
     def __init__(self, name, size=0, mtime=None, attr=0):
@@ -89,7 +90,7 @@ class Item:
         return fmt_attr(self.attr)[1:]          # R H S A, "-" where not set
 
     def __repr__(self):
-        return "Item(%r, %d, %#x)" % (self.name, self.size, self.attr)
+        return "Item(%r, %r, %#x)" % (self.name, self.size, self.attr)
 
 
 class Drive:
@@ -796,12 +797,15 @@ class TcFS(RemoteFS):
 class ZaurusFS(RemoteFS):
     """A Sharp Zaurus in PC Link mode (pclink). Drives S1: (the unit) and S2: (the memory card, when the
     status shows one); paths are "S1:\\NAME" here and "S1:NAME" on the wire. The Zaurus keeps its files
-    flat: no folders, and PC Link has no rename. A listing has names only, so each size is asked for with
-    pclink's size probe (unless names_only); sizes are kept for the session and updated by our own copies
-    and deletes (in PC Link mode only the PC changes files)."""
+    flat: no folders, and PC Link has no rename. A listing has names only: a size is None (not known) until
+    read_size (pclink's size probe, one request a file: the "sizes" step of a transfer) or our own copy
+    learns it; sizes are kept for the session and updated by our own copies and deletes (in PC Link mode
+    only the PC changes files). doing: what the link does now, for the status line. Every command and its
+    result goes to events as a "request"."""
     kind = "zaurus"
-    caps = frozenset({"free", "cancel_mid_file"})
+    caps = frozenset({"free", "cancel_mid_file", "sizes"})
     timing = None                       # pclink.link.Timing (tests: shorter waits)
+    doing = ""
 
     def open(self):
         from pclink.client import Client
@@ -812,6 +816,7 @@ class ZaurusFS(RemoteFS):
         try:
             self.link = Link(self.tp, self.timing)
             self.c = Client(self.link, self.cp)
+            self.c.on_command = self._command
             self.c.open(self.p.password, bool(self.p.wake), self.p.timeout)
         except BaseException:
             self.close()
@@ -843,6 +848,19 @@ class ZaurusFS(RemoteFS):
         if "data_bits" in info:
             info.update(baud=9600, parity="odd")
         return info
+
+    def _command(self, command, result, seconds):
+        """The command log: "FILE RECEIVE 0200" "S1:NAME" "OK, 1234 bytes, 2.1 s"."""
+        op, sep, path = command.partition(" S1:") if " S1:" in command else command.partition(" S2:")
+        self.events.append({"kind": "request", "time": time.time(), "op": op,
+                            "path": sep.strip() + path if sep else "", "status": "%s, %.1f s" % (result, seconds)})
+
+    def _doing(self, text, fn, *a):
+        self.doing = text
+        try:
+            return fn(*a)
+        finally:
+            self.doing = ""
 
     # paths: "S1:\\NAME"
     @staticmethod
@@ -886,27 +904,22 @@ class ZaurusFS(RemoteFS):
             return None
 
     def listdir(self, path):
-        from pclink.client import NotFound, ZaurusError
+        """The names at once (FILE DIR); sizes as far as known, else None (read_size)."""
         drive, name = self.split(path)
         if name:
             raise NotADirectoryError("%s: the Zaurus has no folders" % path)
-        names = self.c.dir(drive)
+        names = self._doing("listing %s" % drive, self.c.dir, drive)
         here = {(drive, n.upper()) for n in names}
         for k in [k for k in self.sizes if k[0] == drive and k not in here]:
             del self.sizes[k]
-        out = []
-        for n in names:
-            key = (drive, n.upper())
-            size = self.sizes.get(key)
-            if size is None and not self.p.names_only:
-                try:
-                    size = self.sizes[key] = self.c.size(n, drive)
-                except NotFound:
-                    continue
-                except ZaurusError:
-                    size = None
-            out.append(Item(n, size or 0, None, 0))
-        return out
+        return [Item(n, self.sizes.get((drive, n.upper())), None, 0) for n in names]
+
+    def read_size(self, path):
+        """One file's size by pclink's size probe (kept for the session)."""
+        drive, name = self.split(path)
+        size = self.sizes[(drive, name.upper())] = self._doing("reading the size of %s" % name, self.c.size,
+                                                                name, drive)
+        return size
 
     def mkdir(self, path):
         from pclink.client import ZaurusError
@@ -922,7 +935,7 @@ class ZaurusFS(RemoteFS):
     def delete(self, path):
         drive, name = self.split(path)
         self.sizes.pop((drive, name.upper()), None)
-        self.c.delete(name, drive)
+        self._doing("deleting %s" % name, self.c.delete, name, drive)
 
     def remove(self, path, is_dir):
         if is_dir:
@@ -936,9 +949,11 @@ class ZaurusFS(RemoteFS):
     def names_for(self, names):
         return {v: k for k, v in dos_names(names, self.cp).items()}
 
-    @staticmethod
-    def _step(progress, cancel):
+    def _step(self, progress, cancel, drive, name, learn=True):
         def step(done, total):
+            if learn:
+                self.sizes[(drive, name.upper())] = total   # a get knows it from the first block
+            self.doing = "copying %s %d/%d KB" % (name, done // 1024, (total + 1023) // 1024)
             progress(done, total)
             return not cancel.is_set()  # False: the copy stops at the next block
         return step
@@ -948,7 +963,8 @@ class ZaurusFS(RemoteFS):
         drive, name = self.split(remote)
         try:
             with open(local, "wb") as f:
-                n = self.c.get(name, f, drive, self._step(progress, cancel))
+                n = self._doing("copying %s" % name, self.c.get, name, f, drive,
+                                self._step(progress, cancel, drive, name))
         except BaseException as e:
             try:
                 os.remove(local)        # no resume on this link: a part of a file is no use
@@ -967,7 +983,8 @@ class ZaurusFS(RemoteFS):
             data = f.read()
         self.sizes.pop((drive, name.upper()), None)
         try:
-            n = self.c.put(name, data, drive, self._step(progress, cancel))
+            n = self._doing("copying %s" % name, self.c.put, name, data, drive,
+                            self._step(progress, cancel, drive, name, learn=False))
         except Aborted:
             raise Cancelled() from None
         self.sizes[(drive, name.upper())] = n

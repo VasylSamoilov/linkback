@@ -6,6 +6,9 @@ ZRSYST RECEIVE STATUS, the reply strings and their meanings, and close (ZRSYST Q
 
 Drives are "S1:" (the unit) and "S2:" (the memory card). The Zaurus keeps files flat: no folders.
 """
+import contextlib
+import time
+
 from .link import LAST, Aborted, LinkError
 
 # The reply strings and what they mean.
@@ -60,6 +63,18 @@ MAX_SIZE = 0xFFFFFF     # the size field has 3 bytes
 def explain(reply):
     """What a reply string means; one not in the table by its first 5 characters."""
     return ERRORS.get(reply) or UNKNOWN.get(reply[:5], "unknown error")
+
+
+def reply_text(r):
+    """A reply as the command log shows it: OK, the NG string and its meaning, or what came."""
+    if r == b"\x18":
+        return "18 (not found)"
+    t = text(r)
+    if t.startswith("OK"):
+        return "OK"
+    if t.startswith("NG"):
+        return "%s (%s)" % (t, explain(t))
+    return t if t.isprintable() and len(t) <= 60 else "%d bytes" % len(r)
 
 
 class ZaurusError(Exception):
@@ -151,7 +166,8 @@ class Client:
 
     read_rest_below: the size probe reads a file to its end (instead of stopping it) when no more than this
     many bytes are left after the first block. linkup_after_abort: after a stopped reception, ENQ until
-    the Zaurus answers before the next command."""
+    the Zaurus answers before the next command. on_command(command text, result text, seconds): called
+    for every command sent, with its result (the command log)."""
 
     def __init__(self, link, cp=None):
         if cp is None:
@@ -163,15 +179,50 @@ class Client:
         self.linkup_after_abort = True
         self.locked = False             # it was locked and our password opened it
         self.wake_answer = None
+        self.on_command = None
 
     # ---- plumbing
     def _cmd(self, verb, drive="", name=""):
         return verb.encode("ascii") + drive.encode("ascii") + (self.cp.encode(name) if name else b"")
 
-    def query(self, cmd, wait=None, tries=None):
-        """A command and its reply stream."""
-        self.link.command(cmd)
-        return self.link.recv_stream(wait, tries)
+    @contextlib.contextmanager
+    def _logged(self, cmd, shown=None):
+        """One command for the command log: the block sets res["text"] (the result; res["stop"] for a
+        stopped stream); an exception is logged as the result and goes on."""
+        t0 = time.monotonic()
+        res = {"text": "OK"}
+        try:
+            yield res
+        except Aborted:
+            self._log(cmd, shown, res.get("stop", "stopped by the user"), t0)
+            raise
+        except ZaurusError as e:
+            self._log(cmd, shown, "%s (%s)" % (e.reply, explain(e.reply)) if e.reply.startswith("NG") else str(e),
+                      t0)
+            raise
+        except Exception as e:
+            self._log(cmd, shown, "failed: %s" % (str(e) or type(e).__name__), t0)
+            raise
+        self._log(cmd, shown, res["text"], t0)
+
+    def _log(self, cmd, shown, result, t0):
+        if self.on_command is None:
+            return
+        if shown is None:
+            try:
+                shown = self.cp.decode(cmd)
+            except Exception:           # noqa: BLE001 - a name the codepage cannot show
+                shown = cmd.decode("latin-1")
+        self.on_command(shown, result, time.monotonic() - t0)
+
+    def query(self, cmd, wait=None, tries=None, show=reply_text, shown=None):
+        """A command and its reply stream. show(reply): the result for the command log; shown: the command
+        as logged (when it holds a secret)."""
+        with self._logged(cmd, shown) as res:
+            self.link.command(cmd)
+            r = self.link.recv_stream(wait, tries)
+            res["text"] = show(r)
+        return r
 
     def ok(self, cmd):
         r = self.query(cmd)
@@ -217,16 +268,20 @@ class Client:
             self.wake_answer = self.link.wake()
         self.link.link_up(timeout)
         t = self.link.t
+        probe = b"FILE RECEIVE 0200 S1:SYSTEM.INF"
+        t0 = time.monotonic()
         try:                            # a locked Zaurus may not send it: ZRSYST ERROR tells
-            self.link.command(b"FILE RECEIVE 0200 S1:SYSTEM.INF")
-            self.link.recv_stream(t.short, t.short_tries)
+            self.link.command(probe)
+            r = self.link.recv_stream(t.short, t.short_tries)
+            self._log(probe, None, "%d bytes (the lock probe)" % len(r), t0)
         except LinkError:
             self.link.abort_receive()
+            self._log(probe, None, "no file (the lock probe)", t0)
         e = self.last_error()
         if e == LOCKED:
             if not password:
                 raise Locked("Zaurus is locked, password needed", e)
-            r = self.query(b"ZRSYST SEND PASSWORD " + password.encode("ascii"))
+            r = self.query(b"ZRSYST SEND PASSWORD " + password.encode("ascii"), shown="ZRSYST SEND PASSWORD ***")
             if not r.startswith(b"OK"):
                 t = text(r)
                 raise Locked("password refused: %s (%s)" % (t, explain(t)), t)
@@ -235,8 +290,10 @@ class Client:
 
     def close(self, budget=5.0):
         """ZRSYST QUIT (the Zaurus leaves PC Link mode); a link-up of budget seconds at most."""
-        self.link.command(b"ZRSYST QUIT", budget)
-        r = self.link.recv_stream()
+        with self._logged(b"ZRSYST QUIT") as res:
+            self.link.command(b"ZRSYST QUIT", budget)
+            r = self.link.recv_stream()
+            res["text"] = reply_text(r)
         if not r.startswith(b"OK"):
             t = text(r)
             raise ZaurusError("ZRSYST QUIT: %s (%s)" % (t, explain(t)), t)
@@ -258,7 +315,8 @@ class Client:
 
     def dir(self, drive="S1:"):
         """The file names on a drive."""
-        r = self.query(self._cmd("FILE DIR 0200 ", drive))
+        r = self.query(self._cmd("FILE DIR 0200 ", drive), show=lambda r: reply_text(r) if self._is_refusal(r) else
+                       "%d names" % sum(1 for n in r.split(b"\x1a", 1)[0].split(b"\x00") if n))
         if self._is_refusal(r):
             t = text(r)
             raise ZaurusError("%s: %s (%s)" % (drive, t, explain(t)), t)
@@ -268,25 +326,29 @@ class Client:
         """FILE RECEIVE into out (a binary file object). progress(done, size): when it returns False the
         reception is stopped (every further block NAKed until the line is quiet) and Aborted is raised.
         Returns the size."""
-        self.link.command(self._cmd("FILE RECEIVE 0200 ", drive, name))
-        blk, p = self.link.recv_block()
-        if self._is_refusal(p):
-            self._refused(name, p, blk)
-        size, p = parse_header(p, name)
-        done = 0
-        while True:
-            take = min(len(p), size - done)
-            if take > 0:
-                out.write(p[:take])
-                done += take
-            if blk == LAST:
-                break
-            if progress is not None and progress(done, size) is False:
-                self._stop_reception()
-                raise Aborted()
+        cmd = self._cmd("FILE RECEIVE 0200 ", drive, name)
+        with self._logged(cmd) as res:
+            self.link.command(cmd)
             blk, p = self.link.recv_block()
-        if done < size:
-            raise ZaurusError("%s: %d of %d bytes came" % (name, done, size))
+            if self._is_refusal(p):
+                self._refused(name, p, blk)
+            size, p = parse_header(p, name)
+            done = 0
+            while True:
+                take = min(len(p), size - done)
+                if take > 0:
+                    out.write(p[:take])
+                    done += take
+                if blk == LAST:
+                    break
+                if progress is not None and progress(done, size) is False:
+                    res["stop"] = "stopped by the user after %d of %d bytes" % (done, size)
+                    self._stop_reception()
+                    raise Aborted()
+                blk, p = self.link.recv_block()
+            if done < size:
+                raise ZaurusError("%s: %d of %d bytes came" % (name, done, size))
+            res["text"] = "OK, %d bytes" % size
         if progress is not None:
             progress(done, size)
         return size
@@ -294,22 +356,27 @@ class Client:
     def size(self, name, drive="S1:"):
         """A file's size without copying it: FILE RECEIVE, the first block's header, then the rest read (when
         short, see read_rest_below) or stopped as a cancelled get is."""
-        self.link.command(self._cmd("FILE RECEIVE 0200 ", drive, name))
-        blk, p = self.link.recv_block()
-        if self._is_refusal(p):
-            self._refused(name, p, blk)
-        try:
-            size, rest = parse_header(p, name)
-        except ZaurusError:
+        cmd = self._cmd("FILE RECEIVE 0200 ", drive, name)
+        with self._logged(cmd) as res:
+            self.link.command(cmd)
+            blk, p = self.link.recv_block()
+            if self._is_refusal(p):
+                self._refused(name, p, blk)
+            try:
+                size, rest = parse_header(p, name)
+            except ZaurusError:
+                if blk != LAST:
+                    self._stop_reception()
+                raise
+            res["text"] = "%d bytes" % size
             if blk != LAST:
-                self._stop_reception()
-            raise
-        if blk != LAST:
-            if size - len(rest) <= self.read_rest_below:
-                while blk != LAST:
-                    blk, _ = self.link.recv_block()
-            else:
-                self._stop_reception()
+                if size - len(rest) <= self.read_rest_below:
+                    while blk != LAST:
+                        blk, _ = self.link.recv_block()
+                    res["text"] += ", read to the end"
+                else:
+                    self._stop_reception()
+                    res["text"] += ", stopped after the first block"
         return size
 
     def put(self, name, data, drive="S1:", progress=None):
@@ -320,14 +387,21 @@ class Client:
         if size > MAX_SIZE:
             raise ZaurusError("%s: too big (%d bytes; at most %d)" % (name, size, MAX_SIZE))
         stream = le24_text(size).encode("ascii") + bytes(data) + b"\x1a"
-        self.link.command(self._cmd("FILE SEND 0200 ", drive, name))
+        cmd = self._cmd("FILE SEND 0200 ", drive, name)
 
         def sent(n):
             if progress is not None:
-                return progress(max(0, min(n - 6, size)), size)
+                done = max(0, min(n - 6, size))
+                r = progress(done, size)
+                if r is False:
+                    res["stop"] = "stopped by the user after %d of %d bytes" % (done, size)
+                return r
             return None
         try:
-            self.link.send_stream(stream, sent)
+            with self._logged(cmd) as res:
+                self.link.command(cmd)
+                self.link.send_stream(stream, sent)
+                res["text"] = "sent %d bytes" % size
         except Aborted:
             self.link.abort_send()
             if self.last_error() == OK_RESULT:      # not expected: a short file was kept, so it goes

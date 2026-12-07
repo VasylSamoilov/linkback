@@ -45,6 +45,7 @@ async function loadRemote(path) {
   const t = peerTask();
   if (!ready(t)) { renderPane(R); return; }
   const seq = R.seq = (R.seq || 0) + 1;          // only the latest request shows (they overlap on a slow link)
+  R.listing = true;
   try {
     if (R.task !== t.id || !R.drives.length) {
       if (R.task !== t.id || !R.drivesP) { R.task = t.id; R.drivesP = act(t.id, "drives"); R.path = null; }
@@ -57,6 +58,7 @@ async function loadRemote(path) {
     if (r.path !== R.path) { R.sel.clear(); R.cur = 0; }
     Object.assign(R, { path: r.path, items: r.items, free: r.free, parent: r.parent, error: "" });
   } catch (e) { if (seq !== R.seq) return; R.error = e.message; R.drivesP = null; fail(e); }
+  finally { if (seq === R.seq) R.listing = false; }
   renderPane(R);
 }
 function refresh() { loadLocal(); loadRemote(); }
@@ -90,6 +92,7 @@ function build(el) {
     del: b("Delete", () => del(), "danger", "F8"),
     attrib: b("Attributes", () => attrib(), "", "LLRA: read-only, hidden, system, archive"),
     print: b("Print", () => printFile(), "", "LLRA: a file of this computer to the palmtop's printer"),
+    sizes: b("Read sizes", () => readSizes(), "", "Zaurus: read the size of each listed file (one request a file; Cancel stops it)"),
   };
   refs.uploadInput = h("input", { type: "file", multiple: true, hidden: true, onchange: e => uploadFiles(e.target.files) });
   const toolbar = h("div", { class: "toolbar" }, Object.values(refs.buttons),
@@ -215,6 +218,8 @@ function updateTools() {
   B.attrib.disabled = !ok || !R.sel.size;
   B.print.hidden = !caps.includes("print");
   B.print.disabled = !ok || selected(L).filter(i => !i.dir).length !== 1;
+  B.sizes.hidden = !caps.includes("sizes");
+  B.sizes.disabled = !ok || !R.items.some(i => !i.dir && i.size === null);
   const cps = (t && t.codepages) || [];
   if (refs.cp.options.length !== cps.length) clear(refs.cp, cps.map(c => h("option", { value: c }, c)));
   refs.cp.value = t ? t.params.codepage : "";
@@ -285,6 +290,11 @@ async function printFile() {
   if (!v) return;
   await act(peerTask().id, "print", { path: full(L, it.name), lpt: Number(v.lpt) });
 }
+async function readSizes() {
+  const paths = R.items.filter(i => !i.dir && i.size === null).map(i => full(R, i.name));
+  if (!paths.length) { toast("all sizes are known", "ok", 2500); return; }
+  await act(peerTask().id, "sizes", { paths });
+}
 async function uploadFiles(list) {
   for (const f of list) {
     try {
@@ -344,11 +354,14 @@ function renderDock() {
   dock.hidden = false;
   const running = ["running", "waiting"].includes(cur.state) && live(t);
   const p = running ? (progress.get(cur.id) || cur) : cur;
-  const pct = p.total ? Math.floor(100 * p.done / p.total) : (cur.state === "done" ? 100 : 0);
+  const sizes = cur.title === "Sizes";            // Read sizes: counted in files, no bytes
+  const read = running ? p.file_no : (cur.steps || []).filter(s => s.state === "done").length;
+  const pct = p.total ? Math.floor(100 * p.done / p.total) : cur.state === "done" ? 100 : p.files ? Math.floor(100 * read / p.files) : 0;
   const bar = h("div", { class: "bar" }, h("div", { style: { width: pct + "%" } }));
   const figs = [pct + "%", p.speed ? bytes(Math.round(p.speed)) + " cps" : null, p.ratio ? "LZS " + p.ratio.toFixed(1) + ":1" : null,
     running && p.eta ? "ETA " + duration(p.eta) : null, !running ? `${cur.state} in ${duration(p.elapsed)}` : null].filter(Boolean).join(" · ");
-  const file = running && p.file ? `${p.file} (${p.file_no} of ${p.files})` : `${p.files} file(s), ${human(p.total)}`;
+  const file = sizes ? (running && p.file ? `${read}/${p.files} ${p.file}` : `${read}/${p.files}`)
+    : running && p.file ? `${p.file} (${p.file_no} of ${p.files})` : `${p.files} file(s), ${human(p.total)}`;
   const failed = (cur.steps || []).filter(s => s.state === "failed");
   clear(dock, h("div", { class: "line" }, h("span", {}, cur.title), h("span", { class: "mono" }, file), bar, h("span", { class: "figures" }, figs),
     running ? h("button", { type: "button", class: "danger small", onclick: () => act(t.id, "cancel", { transfer: cur.id }).catch(fail) }, "Cancel")
@@ -373,7 +386,8 @@ on("task", t => {
   const p = peerTask();
   if (!p || t.id !== p.id) { if (state.page === "files") renderPane(R); return; }
   if (state.page !== "files") return;
-  if (ready(p) && (R.task !== p.id || !R.items.length)) loadRemote(); else renderPane(R);
+  // not on every task update (a Zaurus updates its text while busy): only when nothing is listed or listing
+  if (ready(p) && (R.task !== p.id || (!R.path && !R.error && !R.listing))) loadRemote(); else renderPane(R);
   renderDock();
 });
 on("event", ev => {

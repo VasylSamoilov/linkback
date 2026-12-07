@@ -61,11 +61,15 @@ Start: `kind` (`llra`, `ll6`, `winpeer`, `tcport`, `zaurus`), `port` (a serial p
 server mode: the palmtop gets our folders and printers while connected); `role: serve` with `tcport`: our
 folders for Total Commander as Client; `short` (tcport: 8.3 names); `look` (`ll6`: `vga`, `vga-cp` or `ega`,
 the look the pages draw the DOS screen in; `""` each page's own); `wake` and `names_only` (`zaurus`: the wake
-sequence first; listings without sizes, each of which costs a request).
+sequence first; `names_only` has no effect now: listings never read sizes).
 
 `zaurus` (Sharp Zaurus PC Link, a serial port at 9600 8O1): drives `S1` (root `S1:\`) and `S2` (the memory
 card, listed when there is one), with free space; no folders, no rename (`mkdir` and `rename` fail with a
-message); a listing's sizes are asked file by file and kept for the session; no dates or attributes.
+message); a listing has the names only, `size` null where not known: the `sizes` action reads them (a request
+a file) and our own copies learn them, kept for the session; no dates or attributes. While busy the task's
+`text` says what the link does (`listing S1:`, `reading sizes 37/166 NAME`, `copying NAME 3/12 KB`,
+`deleting NAME`); every PC Link command goes out as a `request` event (`op` the command, `path` the drive
+and name, `status` the result and the time it took).
 
 Task fields: `peer`, `line` (the link's own text, `115200 baud`), `line_info` (as a terminal's `line`: LLRA
 `flow none` + `wiring "3-wire, no handshake lines"`; LapLink 6 `flow rtscts` + `wiring "DTR→DCD (the host
@@ -73,7 +77,7 @@ starts on carrier)"`; the Windows peer `flow rtscts`; the Zaurus `9600, parity o
 wiring as LLRA; tcport and the LLRA cable `type parallel, mode 4-bit`), `line_text`, `flow` (the flow state as
 for terminals: RTS/CTS links show "TX held (CTS low)"),
 `caps` (`attrib`, `free`, `resume`, `md5`, `print`, `chat`, `compress_live`,
-`cancel_mid_file`), `files` (false for the remote screen and serving), `compress`, `codepages`, `error`,
+`cancel_mid_file`, `sizes`), `files` (false for the remote screen and serving), `compress`, `codepages`, `error`,
 `transfers` (the last few: id, title, state, total, done, speed, eta, ratio, file, file_no, files, failed,
 elapsed, steps).
 
@@ -88,6 +92,7 @@ elapsed, steps).
 | `copy` | `direction` (`get`: remote to this computer, `put`), `sources` (paths on the source side), `target` (folder on the other), `policy` (`ask` default, `overwrite`, `older` (overwrite when the source is newer by more than 2 s, else skip; skip when a date is not known), `skip`, `rename`, `resume`), `move` | `{transfer}`, or `{prompt}` (the first file that exists) when policy is ask |
 | `cancel` | `transfer` (or all) | `{cancelled}` |
 | `print` | `path` (a file here), `lpt` 1-3 | `{transfer}` (LLRA) |
+| `sizes` | `paths` (files on the Zaurus) | `{transfer}` titled `Sizes`: one step a file, `cancel` stops it between files |
 | `codepage` | `name` | the remote names are read anew |
 | `compress` | `on` | Windows peer: LZS on or off |
 | `md5` | `path`, `local?` | `{md5, local, same}` (Total Commander 11) |
@@ -196,8 +201,8 @@ peer,protocol&peer=&since=`, `POST /api/xferlog/<n>/(apply-mode|date|convert|und
   cps, eta, files_total, batch_bytes, batch_total, text`), `transfer-start`, `transfer-end` (a copy:
   `state, ok, files, skipped, bytes, elapsed, ratio, errors`; a terminal: `protocol, direction, auto,
   results: [{name, path, size, bytes, ok, error}], summary`), `cancel`, `done` (a link action's result);
-- `request` (LLRA server mode or tcport serving: `op, path, status`), `chat` (`who, text, mine`), `text`
-  (a Kermit server's long reply), `capture`, `host`;
+- `request` (LLRA server mode or tcport serving, the Zaurus's PC Link commands: `op, path, status`), `chat`
+  (`who, text, mine`), `text` (a Kermit server's long reply), `capture`, `host`;
 - `prompt` (`prompt: {id, kind, text, options, default, deadline, labels?, info?}`), `prompt-answered`
   (`prompt, answer, by, timed_out`), `copy-choice` (a copy's answer for a file that exists: `choice, file,
   files` (how many it settled: 1, or this one and the rest for an "-all" answer), `skipped, title`).

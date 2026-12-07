@@ -442,7 +442,8 @@ function setLinkState() {
   if (!state.online) { led.className = "led err"; text.textContent = "core offline"; return; }
   const t = state.page === "terminal" ? terminalTask() : laplinkTask();
   led.className = "led " + (t ? ledClass(t.state) : "on");
-  text.textContent = t ? `${taskLabel(t)} · ${t.state}` : "core online";
+  const doing = t && t.state === "busy" && (t.caps || []).includes("sizes") && t.text;      // the Zaurus says what it does
+  text.textContent = t ? `${taskLabel(t)} · ${doing || t.state}` : "core online";
   el.title = t && t.line_text ? t.line_text : "";
 }
 

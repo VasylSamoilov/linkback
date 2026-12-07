@@ -29,12 +29,14 @@ CHOICES = {"overwrite": "Overwrite", "overwrite-all": "Overwrite all", "older-al
            "skip": "Skip", "skip-all": "Skip all", "rename": "Keep both", "rename-all": "Keep both, all",
            "resume": "Resume", "resume-all": "Resume all", "cancel": "Cancel"}
 DATE_SLACK = 2.0        # DOS times are in 2 s steps: "older" means older by more than that
+SIZES = "Sizes"         # the title of a transfer of "size" steps (Read sizes)
+FILE_KINDS = ("get", "put", "print", "size")
 
 
 class Step:
     """One step of a transfer. kind: get, put, mkdir (on the target), print, delete (a moved source),
-    rmdir (a moved source folder, when empty). A file whose target exists also has there (the target's
-    {size, mtime}), mtime (the source's, a timestamp or None) and alt (the target for "keep both")."""
+    rmdir (a moved source folder, when empty), size (a remote file's size read: "Read sizes", SIZES). A
+    file whose target exists also has there (the target's {size, mtime}), mtime (the source's, a timestamp or None) and alt (the target for "keep both")."""
     __slots__ = ("kind", "src", "dst", "size", "name", "state", "done", "error", "resume", "data", "there",
                  "mtime", "alt")
 
@@ -68,7 +70,7 @@ class Transfer:
 
     @property
     def files(self):
-        return [s for s in self.steps if s.kind in ("get", "put", "print")]
+        return [s for s in self.steps if s.kind in FILE_KINDS]
 
     def sample(self, now=None):
         self.samples.append((now if now is not None else time.monotonic(), self.done_bytes))
@@ -281,6 +283,8 @@ def run_step(fs, t, s):
     """One step in the worker thread. fs is the remote side; the local side is this computer."""
     def progress(done, total):
         s.done = done
+        if total and not s.size:        # a size not known when planned (a Zaurus listing)
+            s.size = total
         now = time.monotonic()
         if not t.samples or now - t.samples[-1][0] > 0.1:
             t.sample(now)
@@ -295,6 +299,8 @@ def run_step(fs, t, s):
     elif s.kind == "print":
         fs.print_file(s.data, int(s.dst), progress, t.cancel)
         s.done = s.size
+    elif s.kind == "size":              # a cancel stops the transfer before the next one
+        s.size = s.done = fs.read_size(s.src)
     elif s.kind == "mkdir":
         if s.name == "local":
             os.makedirs(s.dst, exist_ok=True)
@@ -317,6 +323,16 @@ def run_step(fs, t, s):
             fs.rmdir(s.src)
 
 
+def activity(fs, t=None):
+    """What the link does now, for a status line: a Read sizes transfer's "reading sizes 37/166 NAME",
+    else the file system's own word (fs.doing: "listing S1:", "copying NAME 3/12 KB"), else ""."""
+    if t is not None and t.title == SIZES and t.state == "running":
+        s = t.snapshot()
+        if s["file"]:
+            return "reading sizes %d/%d %s" % (s["file_no"], s["files"], s["file"])
+    return getattr(fs, "doing", "") or ""
+
+
 # ---- planning a copy
 def plan_get(fs, sources, local_dir, policy="overwrite", move=False):
     """Remote items -> steps (runs in the worker: folders are listed). sources: [(remote path, Item)]."""
@@ -334,7 +350,7 @@ def plan_get(fs, sources, local_dir, policy="overwrite", move=False):
                 cleanup.append(Step("rmdir", path, None, name="remote"))
             return
         name = fs.local_name(item.name)
-        s = Step("get", path, os.path.join(target, name), item.size, item.name)
+        s = Step("get", path, os.path.join(target, name), item.size or 0, item.name)
         if name in taken or os.path.exists(s.dst):
             try:
                 st = os.stat(s.dst)

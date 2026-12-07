@@ -170,7 +170,7 @@ class LapLinkTask(Task):
         self.io_time = 0
         self.lights = {"rx": False, "tx": False}
         self.flowmon, self.flow_key = FlowMonitor(), None     # LapLink 6 / Windows peer: TX held by CTS
-        self.peer = ""
+        self.peer = self.ready_text = ""
         self.state = "connecting"
         self.event("state", state="connecting", text="connecting to %s on %s" % (lremote.KINDS[p.kind], p.port))
         self.worker.open(self._opened, self._open_failed)
@@ -180,8 +180,9 @@ class LapLinkTask(Task):
         self.peer = fs.peer
         if fs.kind == "ll6":
             self.stream = ScreenStream(fs.screen)
-        self.set_state("connected", "connected to %s" % fs.peer + (
-            "; serving %s" % ", ".join("%s:" % k for k, _ in self.p.serve) if self.p.serve else ""))
+        self.ready_text = "connected to %s" % fs.peer + (
+            "; serving %s" % ", ".join("%s:" % k for k, _ in self.p.serve) if self.p.serve else "")
+        self.set_state("connected", self.ready_text)
 
     def _open_failed(self, e):
         self.set_state("failed", "could not connect: %s" % ltasks.describe(e))
@@ -202,7 +203,7 @@ class LapLinkTask(Task):
         s = t.snapshot()
         s["steps"] = [{"kind": st.kind, "name": st.name, "size": st.size, "done": st.done, "state": st.state,
                        "error": st.error, "src": st.src, "dst": st.dst if st.kind != "print" else None}
-                      for st in t.steps if st.kind in ("get", "put", "print")][:500]
+                      for st in t.steps if st.kind in ltasks.FILE_KINDS][:500]
         return s
 
     def tick(self):
@@ -224,7 +225,11 @@ class LapLinkTask(Task):
         elif w.state == "closed":
             self.set_state("closed", "disconnected")
         elif st in ("connected", "busy") and self.state in ("connected", "busy"):
-            self.set_state(st, quiet=True)
+            if hasattr(fs, "doing"):    # the Zaurus: the text says what the link does
+                act = ltasks.activity(fs, w.current) if st == "busy" else ""
+                self.set_state(st, act or ("busy" if st == "busy" else self.ready_text), quiet=True)
+            else:
+                self.set_state(st, quiet=True)
         cur = w.current
         now = time.monotonic()
         if cur is not None and now - self.last_progress.get(cur.id, 0) >= PROGRESS_EVERY:
@@ -485,7 +490,7 @@ class LapLinkTask(Task):
         self.worker.queue_transfer(t)
         files = t.files
         self.event("transfer", transfer=t.id, title=title, state="queued", files=len(files), total=t.total,
-                   to=str(files[0].dst) if files else None)
+                   to=str(files[0].dst) if files and files[0].dst is not None else None)
         self.core.task_changed(self)
         return {"transfer": t.id}
 
@@ -523,7 +528,7 @@ class LapLinkTask(Task):
             hold = round(self.flowmon.total_hold() - getattr(t, "flow_hold0", 0.0), 2)
             out = []
             for s in t.files:
-                if s.state == "skipped":
+                if s.state == "skipped" or s.kind == "size":
                     continue
                 out.append({
                     "type": "file", "id": nid + len(out), "transfer": num, "time": time.strftime(
@@ -545,6 +550,16 @@ class LapLinkTask(Task):
                 log.append(out)
         except OSError as e:
             self.event("error", text="transfer log: %s" % e)
+
+    def do_sizes(self, a):
+        """The Zaurus: read the sizes of the files at paths, one request each, as a transfer (its progress,
+        cancel between files); the listing has them after."""
+        if "sizes" not in self.fs.caps:
+            raise ApiError(409, "sizes are read on a Zaurus only (other links list them)")
+        if not self.worker.opened:
+            raise ApiError(409, "not connected yet")
+        steps = [ltasks.Step("size", p, None, 0, self.fs.basename(p)) for p in need(a, "paths", list)]
+        return self._start(ltasks.SIZES, steps)
 
     def do_print(self, a):
         if "print" not in self.fs.caps:

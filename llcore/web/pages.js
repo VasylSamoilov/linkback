@@ -418,7 +418,7 @@ function eventText(e) {
   if (e.kind === "copy-choice") return `${e.title}: ${e.choice} for ${e.files > 1 ? e.file + " and the " + (e.files - 1) + " after it" : e.file}`;
   return e.text || e.state || e.op || "";
 }
-on("event", ev => { if (state.page === "transfers" && ["transfer-end", "xferlog"].includes(ev.kind)) { clearTimeout(X.r); X.r = setTimeout(renderTransfers, 500); } });
+on("event", ev => { if (state.page === "transfers" && ["transfer-end", "xferlog", "request"].includes(ev.kind)) { clearTimeout(X.r); X.r = setTimeout(renderTransfers, 500); } });
 
 // ---- settings
 page("settings", {
